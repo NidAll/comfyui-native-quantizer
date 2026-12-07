@@ -275,11 +275,18 @@ def detect_architecture(info: CheckpointInfo, override: Optional[str] = None,
     if has("t5_yproj.weight"):
         candidates.append(("mochi", ["t5_yproj.weight"],
                            [s for s in ("blocks.0.attn.qkv_x.weight",) if has(s)]))
-    # 9. minimax h3 (checked before ltxv, like ComfyUI)
+    # 9. minimax h3 (checked before ltxv, like ComfyUI). The image checkpoints
+    # (MiniMaxH3Image) carry no audio stream: video + condition projections and
+    # the shared block layout identify them instead.
     if has("video_patch_proj.weight", "audio_patch_proj.weight"):
         candidates.append(("minimax_h3", ["video_patch_proj.weight", "audio_patch_proj.weight"],
                            [s for s in ("blocks.0.attn.qkv_proj.weight", "final_layer.video_out.weight",
                                         "adaln_t_table") if has(s)]))
+    elif has("video_patch_proj.weight", "condition_proj.weight", "blocks.0.attn.qkv_proj.weight",
+             "final_layer.video_out.weight"):
+        candidates.append(("minimax_h3", ["video_patch_proj.weight", "condition_proj.weight",
+                                          "blocks.0.attn.qkv_proj.weight"],
+                           [s for s in ("final_layer.video_out.weight", "adaln_t_table") if has(s)]))
     # 10. minimax music 3
     if has("cond_layer_logits", "latent_conditioners.0.weight",
            "diffusion_transformer.transformer.layers.0.self_attn.to_qkv.weight"):
@@ -407,6 +414,169 @@ def detect_architecture(info: CheckpointInfo, override: Optional[str] = None,
                      and not any(k.startswith(('text_embeddings.', 'audio_embeddings.', 'video_text_embeddings.')) for k in stripped))
         if valid:
             candidates.append((family, list(signature), []))
+    ksr2_signature = REGISTRY['kandinsky_imagesr2'].detect_primary
+    if has(*ksr2_signature):
+        qkv_key = (
+            'visual_transformer_blocks.0.self_attention.to_qkv.weight'
+            if has('visual_transformer_blocks.0.self_attention.to_qkv.weight')
+            else 'visual_transformer_blocks.0.self_attention.to_query.weight'
+        )
+        # Folded FP32 tables (converted native files), raw FP32 modulation linears
+        # (first upstream release) or upstream-baked [T, 6*D] tables (current release).
+        mod_key = next(
+            (name for name in (
+                'visual_transformer_blocks.0.modulation_table',
+                'visual_transformer_blocks.0.visual_modulation.out_layer.weight',
+                'visual_transformer_blocks.0.visual_modulation_table',
+            ) if has(name)),
+            'visual_transformer_blocks.0.modulation_table',
+        )
+        mod_kind = ('folded' if mod_key.endswith('.modulation_table') and 'visual_modulation' not in mod_key
+                    else 'raw' if mod_key.endswith('out_layer.weight') else 'table')
+        extra = () if mod_kind == 'folded' else ('time_embed_table',)
+        if has(qkv_key, mod_key, *extra):
+            dims = {name: model_shape(name) for name in (*ksr2_signature, qkv_key, mod_key, *extra)}
+            if all(dims.values()):
+                vis_in = dims['visual_embeddings.in_layer.weight']
+                vis_out = dims['out_layer.out_layer.weight']
+                xattn = dims['visual_transformer_blocks.0.xattn_bias_table']
+                qnorm = dims['visual_transformer_blocks.0.self_attention.query_norm.weight']
+                ff_in = dims['visual_transformer_blocks.0.feed_forward.in_layer.weight']
+                qkv = dims[qkv_key]
+                mod = dims[mod_key]
+                visual = vis_in[0] if len(vis_in) == 2 else 0
+                is_fused = qkv_key.endswith('to_qkv.weight')
+                time_table = dims.get('time_embed_table')
+                if mod_kind == 'folded':
+                    mod_ok = len(mod) == 3 and mod[0] == xattn[0] and mod[1] == 6 and mod[2] == visual
+                elif mod_kind == 'raw':
+                    mod_ok = (len(mod) == 2 and mod[0] == 9 * visual and mod[1] > 0
+                              and len(time_table) == 2 and time_table[1] == mod[1])
+                else:
+                    mod_ok = (len(mod) == 2 and mod[0] == xattn[0] and mod[1] == 6 * visual
+                              and len(time_table) == 2 and time_table[0] == xattn[0])
+                valid = (
+                    visual > 0
+                    and len(vis_in) == 2 and vis_in[1] > 0
+                    and len(vis_out) == 2 and vis_out[1] == visual and vis_out[0] > 0
+                    and len(xattn) == 2 and xattn[0] > 0 and xattn[1] == visual
+                    and len(qnorm) == 1 and qnorm[0] > 0 and visual % qnorm[0] == 0
+                    and len(ff_in) == 2 and ff_in[0] > 0 and ff_in[1] == visual
+                    and len(qkv) == 2 and qkv == ((3 if is_fused else 1) * visual, visual)
+                    and mod_ok
+                    and not any(k.startswith(('text_embeddings.', 'audio_embeddings.', 'pooled_bias')) for k in stripped)
+                )
+                if valid:
+                    candidates.append(('kandinsky_imagesr2', [*ksr2_signature, qkv_key, mod_key, *extra], []))
+                    classifier_info = {
+                        'layout': 'fused' if is_fused else 'split',
+                        'modulation': mod_kind,
+                        'model_dim': visual,
+                        'ff_dim': ff_in[0],
+                        'timesteps': xattn[0],
+                        'native_loader': 'ComfyUI-Kandinsky-ImageSR2',
+                    }
+    # PAN 2 (ComfyUI comfy/ldm/pan2): joint image/context blocks, a context
+    # refiner and per-block context scale-shift tables. Shape-checked so the
+    # shared ``attn.norm_added_q`` name cannot route it to Lens.
+    pan2_signature = ("x_embedder.weight", "transformer_blocks.0.scale_shift_table_context",
+                      "transformer_blocks.0.ff.net.0.proj.weight",
+                      "transformer_blocks.0.ff_context.net.0.proj.weight",
+                      "transformer_blocks.0.attn.add_q_proj.weight")
+    if has(*pan2_signature):
+        x_emb, table, ff, ff_ctx, add_q = (model_shape(k) for k in pan2_signature)
+        dim = x_emb[0] if x_emb else 0
+        if (dim > 0 and len(x_emb) in (2, 5) and table == (6 * dim,)
+                and ff and len(ff) == 2 and ff[1] == dim and ff[0] % 2 == 0
+                and ff_ctx and len(ff_ctx) == 2 and ff_ctx[1] == dim and ff_ctx[0] % 2 == 0
+                and add_q == (dim, dim)):
+            candidates.append(("pan2", list(pan2_signature),
+                               [s for s in ("context_type_embedding", "adaln_t_table",
+                                            "context_refiner.0.attn.to_q.weight") if has(s)]))
+            classifier_info = {"dim": dim, "adaln_curves": has("adaln_t_table")}
+
+    # Jeveration (ComfyUI-Jeveration single-file builds): Qwen3.5 trunk under
+    # lm.model, JeverationHeads under jev, plus codec and CLIP-text towers.
+    jev_signature = ("lm.model.embed_tokens.weight", "lm.model.layers.0.input_layernorm.weight",
+                     "jev.z_in.weight", "jev.head.blocks.0.qkv.weight", "jev.code_wide.weight")
+    if has(*jev_signature):
+        embed, norm, z_in, head_qkv, code_wide = (model_shape(k) for k in jev_signature)
+        if (embed and len(embed) == 2 and norm == (embed[1],)
+                and z_in and len(z_in) == 2 and z_in[0] == embed[1]
+                and head_qkv and len(head_qkv) == 2 and head_qkv[0] == 3 * head_qkv[1]
+                and code_wide and len(code_wide) == 2 and code_wide[1] == head_qkv[1]):
+            candidates.append(("jeveration", list(jev_signature),
+                               ["metadata:format"] if info.metadata.get("format") == "comfy-jeveration-v1" else []))
+            classifier_info = {"hidden_size": embed[1], "head_width": head_qkv[1],
+                               "native_loader": "ComfyUI-Jeveration"}
+
+    # Unlimited-SVG (DeepSeek-OCR-style SAM + CLIP vision with a MoE decoder).
+    # Root names may sit inside ``model.`` while ``lm_head`` stays at the root.
+    svg_inner = "" if has("sam_model.patch_embed.proj.weight") else "model."
+    svg_signature = tuple(svg_inner + name for name in (
+        "sam_model.patch_embed.proj.weight", "vision_model.embeddings.class_embedding",
+        "projector.layers.weight", "embed_tokens.weight")) + ("lm_head.weight",)
+    svg_attn = next((svg_inner + f"layers.0.self_attn.{n}.weight" for n in ("qkv_proj", "q_proj")
+                     if has(svg_inner + f"layers.0.self_attn.{n}.weight")), None)
+    if has(*svg_signature) and svg_attn:
+        _, _, projector, embed, head = (model_shape(k) for k in svg_signature)
+        attn = model_shape(svg_attn)
+        if (embed and len(embed) == 2 and head and len(head) == 2 and head[0] == embed[0]
+                and projector and len(projector) == 2 and projector[0] == embed[1]
+                and attn and len(attn) == 2 and attn[1] == embed[1]):
+            candidates.append(("unlimited_svg", [*svg_signature, svg_attn], []))
+            classifier_info = {"layout": "native" if svg_attn.endswith("qkv_proj.weight") else "raw",
+                               "hidden_size": embed[1], "native_loader": "ComfyUI-Unlimited-SVG"}
+
+    # LLaDA-Image (LLaDa-Image_ComfyUI): Lumina-style DiT with split Q/K/V,
+    # semantic/sigvq streams and no QK-norm weights.
+    llada_signature = ("all_x_embedder.1-1.weight", "all_final_layer.1-1.linear.weight",
+                       "layers.0.attention.to_q.weight", "layers.0.attention.to_k.weight",
+                       "layers.0.feed_forward.w1.weight", "cap_embedder.1.weight")
+    if has(*llada_signature) and any_of("sigvq_embedder.1.weight", "semantic_embedder.1.weight"):
+        x_emb, final, to_q, to_k, w1, cap = (model_shape(k) for k in llada_signature)
+        dim = x_emb[0] if x_emb and len(x_emb) == 2 else 0
+        if (dim > 0 and final and len(final) == 2 and final[1] == dim
+                and to_q == (dim, dim) and to_k and len(to_k) == 2 and to_k[1] == dim
+                and w1 and len(w1) == 2 and w1[1] == dim and cap and len(cap) == 2 and cap[0] == dim
+                and not has("layers.0.attention.k_norm.weight")):
+            candidates.append(("llada_image", list(llada_signature),
+                               [s for s in ("sigvq_embedder.1.weight", "semantic_embedder.1.weight",
+                                            "sigvq_refiner.0.attention.to_q.weight") if has(s)]))
+            classifier_info = {"dim": dim, "native_loader": "LLaDa-Image_ComfyUI"}
+
+    # Audio8 / ArkTTS single-file bundles: dual (slow + fast) transformer under
+    # ``model.`` beside a ``codec.`` tower and an embedded tokenizer asset.
+    a8_inner = "" if has("layers.0.attention.wqkv.weight") else "model."
+    a8_signature = tuple(a8_inner + name for name in (
+        "layers.0.attention.wqkv.weight", "layers.0.feed_forward.w2.weight",
+        "codebook_embeddings.weight", "fast_embeddings.weight", "fast_output.weight"))
+    if has(*a8_signature):
+        wqkv, w2, codebook, fast_emb, fast_out = (model_shape(k) for k in a8_signature)
+        dim = codebook[1] if codebook and len(codebook) == 2 else 0
+        if (dim > 0 and wqkv and len(wqkv) == 2 and wqkv[1] == dim
+                and w2 and len(w2) == 2 and w2[0] == dim
+                and fast_emb and len(fast_emb) == 2 and fast_out and fast_out == fast_emb):
+            candidates.append(("audio8", list(a8_signature),
+                               [s for s in ("_assets.tokenizer_json",) if has(s)]
+                               + (["metadata:audio8.format"] if "audio8.format" in info.metadata else [])))
+            classifier_info = {"dim": dim, "native_loader": "ComfyUI-Audio8"}
+
+    # Zonos3 Mini Turbo LM (upstream names or the pack's int8_experts artifact).
+    zonos_signature = ("block_attnres_queries", "multi_output.weight", "speaker_projection.weight",
+                       "layers.0.feed_forward.router.router_linear.weight")
+    if has(*zonos_signature):
+        candidates.append(("zonos3", list(zonos_signature),
+                           [s for s in ("multi_embedder.weight", "multi_embedder.embedders.0.weight") if has(s)]))
+
+    # Qwen3-TTS 12 Hz talker + code predictor.
+    q3tts_signature = ("talker.model.text_embedding.weight", "talker.model.codec_embedding.weight",
+                       "talker.codec_head.weight", "talker.model.layers.0.self_attn.q_proj.weight")
+    if has(*q3tts_signature):
+        candidates.append(("qwen3_tts", list(q3tts_signature),
+                           [s for s in ("talker.code_predictor.model.layers.0.self_attn.q_proj.weight",)
+                            if has(s)]))
+
     # 15. PixelDiT T2I
     if has("core.pixel_embedder.proj.weight") and not has("lq_proj.latent_proj.0.weight"):
         candidates.append(("pixeldit", ["core.pixel_embedder.proj.weight"],
@@ -554,12 +724,14 @@ def detect_architecture(info: CheckpointInfo, override: Optional[str] = None,
     if has("encoder.lyric_encoder.layers.0.input_layernorm.weight") and not any(c[0] == "ace_step" for c in candidates):
         candidates.append(("ace_step", ["encoder.lyric_encoder.layers.0.input_layernorm.weight"],
                            [s for s in ("decoder.layers.0.self_attn.q_proj.weight",) if has(s)]))
-    # 30. RT-DETR / DepthAnything / SAM3 (perception: unsupported)
+    # 30. RT-DETR (unsupported) / DepthAnything 3 / SAM3 (backbone-only policies)
     if has("encoder.pan_blocks.1.cv4.conv.weight"):
         candidates.append(("rt_detr_v4", ["encoder.pan_blocks.1.cv4.conv.weight"], []))
     if has("backbone.embeddings.patch_embeddings.projection.weight"):
         candidates.append(("depth_anything3", ["backbone.embeddings.patch_embeddings.projection.weight"],
-                           [s for s in ("head.scratch.refinenet1.out_conv.weight",) if has(s)]))
+                           [s for s in ("head.scratch.refinenet1.out_conv.weight",
+                                        "backbone.encoder.layer.0.attention.attention.query.weight")
+                            if has(s)]))
     if has("detector.backbone.vision_backbone.trunk.blocks.0.attn.qkv.weight",
            "detector.transformer.decoder.query_embed.weight"):
         sam_family = "sam31" if has("detector.backbone.vision_backbone.propagation_convs.0.conv_1x1.weight") else "sam3"
@@ -648,7 +820,8 @@ def detect_architecture(info: CheckpointInfo, override: Optional[str] = None,
     if best is None:
         # try generic signature matching against the registry for anything missed
         for fam in REGISTRY_ORDER:
-            if fam in {'flux3', 'iris', 'kandinsky6', 'kandinsky6_sr', 'minicpm_v47', 'lfm3_vl_2b', 'fibo2', 'moss_image'}:
+            if fam in {'flux3', 'iris', 'kandinsky6', 'kandinsky6_sr', 'kandinsky_imagesr2', 'minicpm_v47', 'lfm3_vl_2b', 'fibo2', 'moss_image',
+                       'pan2', 'jeveration', 'unlimited_svg', 'llada_image', 'audio8', 'zonos3', 'qwen3_tts'}:
                 # These families require complete, shape-checked signatures.
                 continue
             if fam == 'pixeldit' and any_of('y_embedder.layer_pool.weight',

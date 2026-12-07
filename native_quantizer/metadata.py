@@ -62,14 +62,19 @@ def layer_quant_config(d: TensorDecision) -> Dict[str, Any]:
     raise PolicyError(f"unknown per-layer format {d.format!r}")
 
 
-def inline_quant_metadata(layers: Iterable[str]) -> bool:
+def inline_quant_metadata(layers: Iterable[str], policy: Any = None) -> bool:
     # ComfyUI expands header metadata twice when stripping a model prefix.
     # Inline layer configurations travel with the weights through that stripping.
+    # Some custom-node loaders read only the inline ``.comfy_quant`` tensors; their
+    # family policies request that transport explicitly.
+    layers = list(layers)
+    if layers and getattr(policy, "inline_layer_config", False):
+        return True
     return any(layer.startswith(("model.", "net.")) for layer in layers)
 
 
-def serialized_quant_metadata(qm: Dict[str, Any]) -> Dict[str, Any]:
-    return {"layers": {}} if inline_quant_metadata(qm["layers"]) else qm
+def serialized_quant_metadata(qm: Dict[str, Any], policy: Any = None) -> Dict[str, Any]:
+    return {"layers": {}} if inline_quant_metadata(qm["layers"], policy) else qm
 
 
 def read_quant_metadata(path: str) -> Dict[str, Any]:
@@ -96,6 +101,7 @@ def read_quant_metadata(path: str) -> Dict[str, Any]:
 
 def build_output_entries(info: CheckpointInfo, decisions: List[TensorDecision],
                          fmt: str, output_dtype: Optional[torch.dtype],
+                         policy: Any = None,
                          ) -> Tuple[List[Dict[str, Any]], int]:
     """Compute the exact output tensor inventory (name, dtype, shape, nbytes)
     in deterministic write order: quantized layers first (original weight slot),
@@ -105,8 +111,8 @@ def build_output_entries(info: CheckpointInfo, decisions: List[TensorDecision],
     entries: List[Dict[str, Any]] = []
     total = 0
     seen = set()
-    inline = inline_quant_metadata(d.layer for d in decisions
-                                   if d.kind == DecisionKind.QUANTIZE)
+    inline = inline_quant_metadata((d.layer for d in decisions
+                                    if d.kind == DecisionKind.QUANTIZE), policy)
     for d in decisions:
         if d.kind == DecisionKind.QUANTIZE:
             layer = d.layer
@@ -418,7 +424,7 @@ def build_extension_metadata(info: CheckpointInfo, plan: ConversionPlan,
             "tensor_data_bytes": plan.total_out_bytes,
             "entries": len(plan.output_entries),
             "quant_metadata_transport": ("inline" if inline_quant_metadata(
-                d.layer for d in quant_layers) else "header"),
+                (d.layer for d in quant_layers), plan.detection.policy) else "header"),
             "file_sha256": None,
             "file_sha256_note": "The full-file SHA256 is emitted in the report. "
                                 "It cannot be embedded in the file it hashes.",

@@ -18,7 +18,11 @@ model/format/backend combination.
 Lightweight imports, help and catalogs work without PyTorch. GPU builds must
 match the intended backend and consumer. A supported file format may need a
 separately installed architecture loader. See [Iris](models/iris.md) and
-[Kandinsky 6](models/kandinsky6.md) for extension-specific contracts.
+[Kandinsky 6](models/kandinsky6.md) for extension-specific contracts, and
+[Jeveration](models/jeveration.md), [LLaDA-Image](models/llada-image.md),
+[Unlimited-SVG](models/unlimited-svg.md) and [Audio8](models/audio8.md) for
+node-pack families. Pack consumer tests run when `COMFYUI_ROOT` is set and the
+pack is installed under `custom_nodes`; otherwise they are skipped by name.
 
 [Flux 3 Klein](models/flux3-klein.md) uses the native `Flux3` loader and the
 experimental `flux3` policy. It is distinct from Flux 2 Klein; synthetic policy,
@@ -38,6 +42,8 @@ serialization and block-loading evidence does not establish generation quality.
 | Architecture policies | Independent signatures, variant separation, selection and precision guards | Real checkpoint and workflow acceptance per architecture |
 | Iris | Tiny complete native forward and aligned projection dispatch | Full-checkpoint quality, workload memory and adapter behavior |
 | Kandinsky 6/SR | Native namespaces, dimensions and protected-tensor conversion fixtures | Complete extension forwards and audio/video/SR quality |
+| PAN 2, SAM 3/3.1, Depth Anything 3 | ComfyUI meta-device models and existing headers route to the intended block linears | Real-checkpoint conversion, loading and output quality |
+| Node-pack families | Tiny checkpoints loaded through the Jeveration, LLaDA-Image, Unlimited-SVG and Audio8 packs' own loader code; Zonos3 and Qwen3-TTS are detection-only | Full-model conversion and generation in each pack |
 
 Current checks and commands are in [validation](release-validation.md).
 Unevaluated combinations remain experimental. Reconstruction gates measure

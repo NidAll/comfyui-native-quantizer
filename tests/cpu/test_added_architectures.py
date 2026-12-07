@@ -21,7 +21,7 @@ from tests.support import isolated_module as setUpModule, load_comfy_cpu
 
 class AddedArchitectureTests(unittest.TestCase):
     def test_complete_signatures_and_shape_boundaries(self):
-        for family in ('iris', 'kandinsky6', 'kandinsky6_sr'):
+        for family in ('iris', 'kandinsky6', 'kandinsky6_sr', 'kandinsky_imagesr2'):
             fixture = headers()[family]
             for missing in fixture:
                 if family == 'iris' and missing == 'blocks.0.mlp_x.w3.weight':
@@ -71,7 +71,7 @@ class AddedArchitectureTests(unittest.TestCase):
 
     def test_new_policies_convert_and_preserve_boundaries(self):
         torch.set_num_threads(2)
-        for family in ('iris', 'kandinsky6', 'kandinsky6_sr'):
+        for family in ('iris', 'kandinsky6', 'kandinsky6_sr', 'kandinsky_imagesr2'):
             with self.subTest(family=family), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 state = {name: torch.randn(shape, generator=torch.Generator().manual_seed(62)) * .05

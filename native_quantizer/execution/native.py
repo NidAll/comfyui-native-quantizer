@@ -431,15 +431,15 @@ def _native_metadata(run: _NativeRun, info: CheckpointInfo, detection: Detection
     args, spec, layers = run.args, run.spec, run.layers
     metadata = dict(info.metadata)
     metadata.pop(METADATA_KEY_EXT, None)
-    if inline_quant_metadata(layers):
+    if inline_quant_metadata(layers, detection.policy):
         for layer, conf in layers.items():
             data = json_dumps(conf).encode('utf-8')
             run.spool.append_chunks(f'{layer}.{LAYER_CONF_KEY}', torch.uint8, (len(data),), [data])
-    metadata['_quantization_metadata'] = json_dumps(serialized_quant_metadata({'layers': layers}))
+    metadata['_quantization_metadata'] = json_dumps(serialized_quant_metadata({'layers': layers}, detection.policy))
     provenance = {'engine': NATIVE_ENGINE_REVISION, 'converter_version': get_converter_version(),
                   'optimization': {**run.optimization.to_dict(), 'calibration_digest': calibration_digest(run.calibration)},
                   'format': spec.cli, 'architecture': detection.architecture,
-                  'quant_metadata_transport': 'inline' if inline_quant_metadata(layers) else 'header',
+                  'quant_metadata_transport': 'inline' if inline_quant_metadata(layers, detection.policy) else 'header',
                   'layer_shapes': {d.layer: list(info.by_name(d.name).shape) for d in decisions if d.layer in layers},
                   'target_runtime': args.target_runtime,
                   'architecture_policy': detection.policy.to_dict(), 'source_config': info.config,

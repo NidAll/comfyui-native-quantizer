@@ -189,7 +189,7 @@ def plan_from_output(output_path: str, detection: DetectionResult,
             raise ValidationError(
                 f"{output_path}: invalid {METADATA_KEY_EXT} metadata: {e}") from e
         entries, expected_total = build_output_entries(
-            info, decisions, fmt, passthrough_dtype)
+            info, decisions, fmt, passthrough_dtype, detection.policy)
     else:
         entries = actual_entries
         expected_total = sum(entry["nbytes"] for entry in actual_entries)

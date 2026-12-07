@@ -765,7 +765,7 @@ def _test_registry() -> str:
         "HunyuanImage21Refiner", "HunyuanVideo15", "HunyuanVideo15_SR_Distilled",
         "Kandinsky5", "Kandinsky5Image", "ACEStep15", "LongCatImage", "RT_DETR_v4",
         "DepthAnything3", "ErnieImage", "SAM3", "SAM31", "CogVideoX_T2V",
-        "CogVideoX_I2V", "CogVideoX_Inpaint",
+        "CogVideoX_I2V", "CogVideoX_Inpaint", "MiniMaxH3Image", "PAN2", "WAN22_RelayVSR",
     }
     missing = sorted(comfyui_classes - covered)
     assert not missing, f"registry missing ComfyUI classes: {missing}"

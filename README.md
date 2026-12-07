@@ -180,7 +180,12 @@ implementation lives in `native_quantizer/`; dependencies are declared in
 - [Mixed precision, calibration and runtime costs](docs/kitchen-pipeline.md)
 - [Flux 3 Klein](docs/models/flux3-klein.md), [Iris](docs/models/iris.md), [Kandinsky 6](docs/models/kandinsky6.md),
   [Ming-Image](docs/models/ming-image.md), [Qwen-Image 2.1](docs/models/qwen-image-2.1.md),
-  [MiniCPM-V 4.7 1B](docs/models/minicpm-v47.md), [LFM3-VL-2B](docs/models/lfm3-vl-2b.md)
+  [MiniCPM-V 4.7 1B](docs/models/minicpm-v47.md), [LFM3-VL-2B](docs/models/lfm3-vl-2b.md),
+  [Kandinsky-ImageSR-2.0](docs/models/kandinsky-imagesr2.md), [PAN 2](docs/models/pan2.md),
+  [SAM 3](docs/models/sam3.md), [Depth Anything 3](docs/models/depth-anything3.md)
+- Node-pack families: [Jeveration](docs/models/jeveration.md), [LLaDA-Image](docs/models/llada-image.md),
+  [Unlimited-SVG](docs/models/unlimited-svg.md), [Audio8](docs/models/audio8.md);
+  detection only: [Zonos3](docs/models/zonos3.md), [Qwen3-TTS](docs/models/qwen3-tts.md)
 - [Support](docs/support.md) and [validation](docs/release-validation.md)
 - [Contributing](CONTRIBUTING.md), [release process](docs/releasing.md) and [changelog](CHANGELOG.md)
 

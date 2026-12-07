@@ -203,7 +203,8 @@ class ConversionEngine:
                 raise PolicyError(f"quantized tensor {d.name!r} has no layer name")
             names = [d.layer + ConversionEngine._SUFFIX_TO_OUTPUT[suffix]
                      for suffix in format_scale_suffixes(d.format)]
-            if inline_quant_metadata(dec.layer for dec in self.plan.quantized_layers()):
+            if inline_quant_metadata((dec.layer for dec in self.plan.quantized_layers()),
+                                     self.plan.detection.policy):
                 names.append(f"{d.layer}.{LAYER_CONF_KEY}")
             return names
         return [d.name]

@@ -22,6 +22,27 @@ from native_quantizer.logging import log
 from native_quantizer.utils import human_bytes
 
 
+# Tensor data starts on a filesystem-block boundary. Copy-on-write filesystems
+# (btrfs, XFS reflink) can then share the payload extents when copy_file_range
+# moves it between equally aligned files, instead of rewriting every byte.
+PAYLOAD_ALIGNMENT = 4096
+LEGACY_PAYLOAD_ALIGNMENT = 8
+
+
+def encode_safetensors_header(header: Dict[str, Any], limit_message: str,
+                              alignment: int = PAYLOAD_ALIGNMENT) -> bytes:
+    """Length prefix plus canonical JSON, space-padded so tensor data is aligned.
+
+    Trailing spaces are valid JSON whitespace; data offsets stay relative to the
+    padded header, so alignment never changes tensor bytes or their order.
+    """
+    raw = json.dumps(header, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    raw += b" " * (-(8 + len(raw)) % alignment)
+    if len(raw) > MAX_SAFETENSORS_HEADER_SIZE:
+        raise OutputError(limit_message)
+    return struct.pack("<Q", len(raw)) + raw
+
+
 class SafetensorsStreamWriter:
     """Writes a .safetensors file incrementally.
 
@@ -42,20 +63,19 @@ class SafetensorsStreamWriter:
         self._resume_offsets = resume_offsets or {}
         self._resume_mode = resume_mode
         self._expected_identity = expected_identity
-        self._offsets: Dict[str, int] = {}
-        self._header = self._build_header()
-        # convert relative (data-relative) offsets to absolute file offsets
-        self._offsets = {n: len(self._header) + rel for n, rel in self._offsets.items()}
+        self._relative: Dict[str, int] = {}
+        self._header_json: Dict[str, Any] = self._build_header()
+        self._use_header(PAYLOAD_ALIGNMENT)
         self._fh: Optional[Any] = None
         self._pos = 0
         self.identity: Optional[Tuple[int, int]] = None
 
-    def _build_header(self) -> bytes:
+    def _build_header(self) -> Dict[str, Any]:
         header: Dict[str, Any] = {"__metadata__": {}}
         offset = 0
-        # Safetensors data offsets are contiguous.  The JSON header itself is
-        # padded to an 8-byte boundary; inserting holes between tensors would
-        # make otherwise-valid odd-byte tensors unreadable by strict loaders.
+        # Safetensors data offsets are contiguous.  Only the JSON header is
+        # padded; inserting holes between tensors would make otherwise-valid
+        # odd-byte tensors unreadable by strict loaders.
         for e in self.entries:
             start = offset
             end = start + e["nbytes"]
@@ -64,15 +84,17 @@ class SafetensorsStreamWriter:
                 "shape": list(e["shape"]),
                 "data_offsets": [start, end],
             }
-            self._offsets[e["name"]] = start
+            self._relative[e["name"]] = start
             offset = end
         self._data_size = offset
-        raw = json.dumps(header, sort_keys=True, separators=(",", ":")).encode("utf-8")
-        if len(raw) > MAX_SAFETENSORS_HEADER_SIZE:
-            raise OutputError(
-                "output header exceeds the safetensors 100 MB safety limit")
-        raw += b" " * ((-len(raw)) % 8)
-        return struct.pack("<Q", len(raw)) + raw
+        return header
+
+    def _use_header(self, alignment: int) -> None:
+        self._header = encode_safetensors_header(
+            self._header_json, "output header exceeds the safetensors 100 MB safety limit",
+            alignment)
+        # convert relative (data-relative) offsets to absolute file offsets
+        self._offsets = {n: len(self._header) + rel for n, rel in self._relative.items()}
 
     def header_bytes(self) -> bytes:
         return self._header
@@ -95,15 +117,18 @@ class SafetensorsStreamWriter:
                     "symlink/hardlink replacement")
             self._fh = os.fdopen(fd, "r+b")
             self.identity = identity
-            expected_size = len(self._header) + self._data_size
-            if st.st_size != expected_size:
+            # Temp files staged before block alignment keep their 8-byte header,
+            # and their journal offsets, so an interrupted job stays resumable.
+            for alignment in (PAYLOAD_ALIGNMENT, LEGACY_PAYLOAD_ALIGNMENT):
+                self._use_header(alignment)
+                expected_size = len(self._header) + self._data_size
+                self._fh.seek(0)
+                if st.st_size == expected_size and self._fh.read(len(self._header)) == self._header:
+                    break
+            else:
+                self._use_header(PAYLOAD_ALIGNMENT)
                 self.close()
-                raise OutputError(
-                    f"resume temp size mismatch: {st.st_size} != {expected_size}")
-            self._fh.seek(0)
-            if self._fh.read(len(self._header)) != self._header:
-                self.close()
-                raise OutputError("resume temp header does not match the conversion plan")
+                raise OutputError("resume temp header or size does not match the conversion plan")
             self._pos = expected_size
         else:
             if self._resume_mode:
@@ -231,10 +256,8 @@ def republish_with_metadata(src_path: str, final_path: str, metadata: Dict[str, 
         offset = end
     # Canonical key ordering makes a metadata-only republish byte-identical
     # regardless of the mapping order returned by a safetensors implementation.
-    raw = json.dumps(header, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    if len(raw) > MAX_SAFETENSORS_HEADER_SIZE:
-        raise OutputError("metadata header exceeds the safetensors 100 MB safety limit")
-    raw += b" " * ((-len(raw)) % 8)
+    prefixed = encode_safetensors_header(
+        header, "metadata header exceeds the safetensors 100 MB safety limit")
     parent = os.path.dirname(os.path.abspath(final_path)) or "."
     fd, final_tmp = tempfile.mkstemp(
         prefix=f".{Path(final_path).name}.metadata.", suffix=".tmp", dir=parent)
@@ -253,8 +276,7 @@ def republish_with_metadata(src_path: str, final_path: str, metadata: Dict[str, 
                     f"{src_path}: payload size {payload_bytes} != planned {offset}")
             src.seek(payload_start)
             with os.fdopen(fd, "wb") as dst:
-                dst.write(struct.pack("<Q", len(raw)))
-                dst.write(raw)
+                dst.write(prefixed)
                 copy_file_bytes(src, dst, payload_bytes)
                 dst.flush()
                 os.fsync(dst.fileno())
@@ -324,13 +346,9 @@ class NativeSpool:
             header[e['name']] = {'dtype': TORCH_TO_SAFE[e['dtype']], 'shape': list(e['shape']),
                                   'data_offsets': [offset, offset + e['nbytes']]}
             offset += e['nbytes']
-        raw = json.dumps(header, sort_keys=True, separators=(',', ':')).encode()
-        if len(raw) > MAX_SAFETENSORS_HEADER_SIZE:
-            raise OutputError('output metadata exceeds safetensors header limit')
-        raw += b' ' * (-len(raw) % 8)
+        prefixed = encode_safetensors_header(header, 'output metadata exceeds safetensors header limit')
         with open(path, 'xb') as dst:
-            dst.write(struct.pack('<Q', len(raw)))
-            dst.write(raw)
+            dst.write(prefixed)
             self.file.seek(0)
             copy_file_bytes(self.file, dst, offset)
             dst.flush()

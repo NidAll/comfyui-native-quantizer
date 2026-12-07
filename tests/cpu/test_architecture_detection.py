@@ -76,6 +76,8 @@ SIGNATURES = {
     'pixart_sigma': 't_block.1.weight blocks.0.attn.qkv.weight',
     'pid': 'lq_proj.latent_proj.0.weight core.pixel_embedder.proj.weight patch_blocks.0.attn.qkv_x.weight',
     'sam31': 'detector.backbone.vision_backbone.trunk.blocks.0.attn.qkv.weight detector.transformer.decoder.query_embed.weight detector.backbone.vision_backbone.propagation_convs.0.conv_1x1.weight',
+    'zonos3': 'block_attnres_queries multi_output.weight speaker_projection.weight layers.0.feed_forward.router.router_linear.weight',
+    'qwen3_tts': 'talker.model.text_embedding.weight talker.model.codec_embedding.weight talker.codec_head.weight talker.model.layers.0.self_attn.q_proj.weight',
 }
 
 
@@ -169,6 +171,58 @@ def headers():
         'visual_transformer_blocks.0.self_attention.query_norm.weight': (64,),
         'visual_transformer_blocks.0.self_attention.to_query.weight': (256, 256),
         'visual_transformer_blocks.0.feed_forward.in_layer.weight': (512, 256),
+    }
+    cases['kandinsky_imagesr2'] = {
+        'visual_embeddings.in_layer.weight': (256, 64),
+        'out_layer.out_layer.weight': (64, 256),
+        'visual_transformer_blocks.0.modulation_table': (19, 6, 256),
+        'visual_transformer_blocks.0.xattn_bias_table': (19, 256),
+        'visual_transformer_blocks.0.self_attention.query_norm.weight': (128,),
+        'visual_transformer_blocks.0.self_attention.to_qkv.weight': (768, 256),
+        'visual_transformer_blocks.0.feed_forward.in_layer.weight': (512, 256),
+    }
+    # From comfy/ldm/pan2: Conv3d patch embedder, joint blocks, context refiner.
+    cases['pan2'] = {
+        'x_embedder.weight': (256, 97, 1, 2, 2),
+        'transformer_blocks.0.scale_shift_table_context': (1536,),
+        'transformer_blocks.0.ff.net.0.proj.weight': (1024, 256),
+        'transformer_blocks.0.ff_context.net.0.proj.weight': (512, 256),
+        'transformer_blocks.0.attn.add_q_proj.weight': (256, 256),
+        'transformer_blocks.0.attn.norm_added_q.weight': (128,),
+        'context_refiner.0.attn.to_q.weight': (256, 256),
+    }
+    # Owner node-pack layouts, from each pack's loader and quantization script.
+    cases['jeveration'] = {
+        'lm.model.embed_tokens.weight': (1024, 256),
+        'lm.model.layers.0.input_layernorm.weight': (256,),
+        'jev.z_in.weight': (256, 64),
+        'jev.head.blocks.0.qkv.weight': (768, 256),
+        'jev.code_wide.weight': (1024, 256),
+    }
+    cases['unlimited_svg'] = {
+        'model.sam_model.patch_embed.proj.weight': (64, 3, 16, 16),
+        'model.vision_model.embeddings.class_embedding': (128,),
+        'model.projector.layers.weight': (256, 256),
+        'model.embed_tokens.weight': (1024, 256),
+        'lm_head.weight': (1024, 256),
+        'model.layers.0.self_attn.qkv_proj.weight': (768, 256),
+    }
+    cases['llada_image'] = {
+        'all_x_embedder.1-1.weight': (256, 64),
+        'all_final_layer.1-1.linear.weight': (64, 256),
+        'layers.0.attention.to_q.weight': (256, 256),
+        'layers.0.attention.to_k.weight': (256, 256),
+        'layers.0.feed_forward.w1.weight': (512, 256),
+        'cap_embedder.1.weight': (256, 128),
+        'sigvq_embedder.1.weight': (256, 128),
+    }
+    cases['audio8'] = {
+        'model.layers.0.attention.wqkv.weight': (384, 256),
+        'model.layers.0.feed_forward.w2.weight': (256, 512),
+        'model.codebook_embeddings.weight': (1024, 256),
+        'model.fast_embeddings.weight': (64, 128),
+        'model.fast_output.weight': (64, 128),
+        '_assets.tokenizer_json': (16,),
     }
     return cases
 

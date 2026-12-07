@@ -816,7 +816,7 @@ def _build_plan(run: _Conversion, fmt: str, decisions: List[TensorDecision],
                           if d.format == FORMAT_W4A8 and d.name in mixed_planner.codebooks}
         plan.mixed_plan['reused_codebook_layers'] = len(plan.codebooks)
         mixed_planner.encoded_cache.clear()
-    entries, total_out = build_output_entries(info, decisions, fmt, out_dtype)
+    entries, total_out = build_output_entries(info, decisions, fmt, out_dtype, run.detection.policy)
     plan.output_entries = entries
     plan.total_out_bytes = total_out
     plan.n_quantized = len(plan.quantized_layers())
@@ -1004,7 +1004,8 @@ def _candidate_metadata(run: _Conversion, planned: _PlannedConversion,
     # this converter.  Quantized inputs are refused earlier, so replacement is
     # defensive rather than a re-quantization path.
     qm_meta = dict(run.info.metadata)
-    qm_meta[METADATA_KEY_QUANT] = json_dumps(serialized_quant_metadata(planned.plan.metadata_quant))
+    qm_meta[METADATA_KEY_QUANT] = json_dumps(serialized_quant_metadata(
+        planned.plan.metadata_quant, planned.plan.detection.policy))
     qm_meta[METADATA_KEY_EXT] = json_dumps(build_extension_metadata(
         run.info, planned.plan, run.env, run.args, planned.calibration, planned.sensitivity,
         input_hashes, tensor_payload_sha, validation, run.warnings))

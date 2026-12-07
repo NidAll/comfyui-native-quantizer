@@ -44,6 +44,9 @@ class FamilyPolicy:
     notes: str = ""
     component: str = COMPONENT_DIFFUSION
     linear_alignment: Tuple[int, int] = (1, 1)
+    # Write per-layer ``.comfy_quant`` tensors (an official ComfyUI transport)
+    # even without a model./net. prefix, for loaders that read only those.
+    inline_layer_config: bool = False
 
     def quantize_re(self) -> re.Pattern:
         return (flatten_regex(self.quantize) if self.quantize
@@ -343,7 +346,7 @@ _register(FamilyPolicy(
 
 _register(FamilyPolicy(
     family="minimax_h3",
-    comfyui_classes=("MiniMaxH3",),
+    comfyui_classes=("MiniMaxH3", "MiniMaxH3Image"),
     detect_primary=("video_patch_proj.weight", "audio_patch_proj.weight"),
     detect_hints=("blocks.0.attn.qkv_proj.weight", "final_layer.video_out.weight",
                   "adaln_t_table", "rope.inv_freq"),
@@ -727,11 +730,206 @@ _register(FamilyPolicy(
 
 
 _register(FamilyPolicy(
+    family="kandinsky_imagesr2",
+    linear_alignment=(16, 256),
+    comfyui_classes=("KandinskyImageSR2",),
+    detect_primary=(
+        "visual_embeddings.in_layer.weight",
+        "out_layer.out_layer.weight",
+        "visual_transformer_blocks.0.xattn_bias_table",
+        "visual_transformer_blocks.0.self_attention.query_norm.weight",
+        "visual_transformer_blocks.0.feed_forward.in_layer.weight",
+    ),
+    quantize=(
+        r"^visual_transformer_blocks\.\d+\.self_attention\."
+        r"(to_qkv|to_query|to_key|to_value|out_layer)\.weight$",
+        r"^visual_transformer_blocks\.\d+\.feed_forward\.(in_layer|out_layer)\.weight$",
+    ),
+    keep=(
+        r"^(visual_embeddings|out_layer|time_embed_table)(\.|$)",
+        r"^visual_transformer_blocks\.\d+\.(visual_modulation|visual_modulation_table|modulation_table|xattn_bias_table|"
+        r"self_attention\.(query_norm|key_norm))(\.|$)",
+    ),
+    exclude=UNIVERSAL_EXCLUDE[:2],
+    max_rel_l2=0.03,
+    notes="Kandinsky-ImageSR-2.0 text-free baked visual DiT (folded FP32 tables, raw modulation linears or upstream "
+          "visual_modulation_table; fused to_qkv or split Q/K/V). "
+          "Boundary projections, modulation tables, xattn_bias_table and QK norms remain dense.",
+))
+
+
+_register(FamilyPolicy(
+    family="pan2",
+    comfyui_classes=("PAN2",),
+    detect_primary=("x_embedder.weight", "transformer_blocks.0.scale_shift_table_context",
+                    "transformer_blocks.0.ff.net.0.proj.weight",
+                    "transformer_blocks.0.ff_context.net.0.proj.weight",
+                    "transformer_blocks.0.attn.add_q_proj.weight"),
+    detect_hints=("context_type_embedding", "context_refiner.0.attn.to_q.weight"),
+    quantize=(
+        r"^transformer_blocks\.\d+\.attn\."
+        r"(to_q|to_k|to_v|add_q_proj|add_k_proj|add_v_proj|to_out\.0|to_add_out)\.weight$",
+        r"^transformer_blocks\.\d+\.(ff|ff_context)\.net\.(0\.proj|2)\.weight$",
+        r"^context_refiner\.\d+\.attn\.(to_q|to_k|to_v|to_out\.0)\.weight$",
+        r"^context_refiner\.\d+\.ff\.net\.(0\.proj|2)\.weight$",
+    ),
+    keep=(
+        r"^(x_embedder|time_embedder|context_embedder|context_type_embedding|norm_out|proj_out|"
+        r"adaln_t_table)(\.|$)",
+        r"^transformer_blocks\.\d+\.(norm1|scale_shift_table_context)(\.|$)",
+    ),
+    exclude=UNIVERSAL_EXCLUDE,
+    runtime_status="experimental",
+    notes="PAN 2 joint image/context DiT (ComfyUI comfy/ldm/pan2). Joint-attention, SwiGLU and "
+          "context-refiner linears are quantized; patch/time/context embedders, per-block "
+          "modulation, context scale-shift tables, QK norms and the output head stay at source precision.",
+))
+
+
+_register(FamilyPolicy(
+    family="jeveration",
+    comfyui_classes=("Jeveration",),  # node-pack loader, not a ComfyUI model class
+    inline_layer_config=True,
+    detect_primary=("lm.model.embed_tokens.weight", "lm.model.layers.0.input_layernorm.weight",
+                    "jev.z_in.weight", "jev.head.blocks.0.qkv.weight", "jev.code_wide.weight"),
+    quantize=(
+        r"^lm\.model\.layers\.\d+\.(self_attn\.(q_proj|k_proj|v_proj|o_proj)|"
+        r"linear_attn\.(in_proj_qkv|in_proj_z|out_proj)|mlp\.(gate_proj|up_proj|down_proj))\.weight$",
+        r"^jev\.head\.blocks\.\d+\.(qkv|proj|mlp\.0|mlp\.2)\.weight$",
+    ),
+    keep=(
+        r"^(lm\.visual|lm\.model\.(embed_tokens|norm)|clip_text|decoder|source_decoder|tokenizer)(\.|$)",
+        r"^jev\.(?!head\.blocks\.\d+\.(qkv|proj|mlp\.0|mlp\.2)\.)",
+        r"^lm\.model\.layers\.\d+\.linear_attn\.(in_proj_a|in_proj_b|conv1d|A_log|dt_bias|norm)(\.|$)",
+    ),
+    exclude=UNIVERSAL_EXCLUDE[:2],
+    runtime_status="experimental",
+    notes="ComfyUI-Jeveration single-file build (Qwen3.5-4B trunk + JeverationHeads). Trunk "
+          "attention/DeltaNet/MLP linears and JeverationHeads block linears are quantized; the vision "
+          "tower, token embeddings, DeltaNet gates/conv/decay, other heads, codec decoders, CLIP text "
+          "and the embedded tokenizer stay at source precision. The pack loader consumes int8 "
+          "(optionally ConvRot) layers; its own W4A8 trial failed, so prefer int8-convrot.",
+))
+
+
+_register(FamilyPolicy(
+    family="unlimited_svg",
+    comfyui_classes=("UnlimitedSVG",),  # node-pack loader, not a ComfyUI model class
+    inline_layer_config=True,
+    detect_primary=("model.sam_model.patch_embed.proj.weight",
+                    "model.vision_model.embeddings.class_embedding",
+                    "model.projector.layers.weight", "model.embed_tokens.weight", "lm_head.weight"),
+    quantize=(
+        r"^(model\.)?layers\.\d+\.self_attn\.(qkv_proj|o_proj)\.weight$",
+        r"^(model\.)?layers\.\d+\.mlp\.(gate_up_proj|down_proj)\.weight$",
+        r"^(model\.)?layers\.\d+\.mlp\.shared_experts\.(gate_up_proj|down_proj)\.weight$",
+        r"^(model\.)?sam_model\.blocks\.\d+\.(attn\.(qkv|proj)|mlp\.(lin1|lin2))\.weight$",
+        r"^(model\.)?vision_model\.transformer\.layers\.\d+\."
+        r"(self_attn\.(qkv_proj|out_proj)|mlp\.(fc1|fc2))\.weight$",
+    ),
+    keep=(
+        r"^(model\.)?(embed_tokens|norm|projector|image_newline|view_seperator|"
+        r"sam_model\.(patch_embed|pos_embed|neck|net_2|net_3)|"
+        r"vision_model\.(embeddings|pre_layrnorm))(\.|$)",
+        r"^(model\.)?layers\.\d+\.mlp\.(gate|experts)(\.|$)",
+        r"^(lm_head|config_json|tokenizer_json)(\.|$)",
+    ),
+    exclude=UNIVERSAL_EXCLUDE,
+    runtime_status="experimental",
+    notes="ComfyUI-Unlimited-SVG native layout. Attention, dense/shared-expert MLP and SAM/CLIP "
+          "vision linears are quantized. Routed 3D expert banks need the pack's zero-padded MoE "
+          "codec, which this quantizer does not implement, so they stay at source precision with "
+          "the router, embeddings, lm_head and projector. In raw upstream layouts only names the "
+          "loader does not fuse (o_proj, down_proj, vision) can match.",
+))
+
+
+_register(FamilyPolicy(
+    family="llada_image",
+    comfyui_classes=("LLaDAImage",),  # node-pack loader, not a ComfyUI model class
+    inline_layer_config=True,
+    detect_primary=("all_x_embedder.1-1.weight", "all_final_layer.1-1.linear.weight",
+                    "layers.0.attention.to_q.weight", "layers.0.attention.to_k.weight",
+                    "layers.0.feed_forward.w1.weight", "cap_embedder.1.weight"),
+    detect_hints=("sigvq_embedder.1.weight", "semantic_embedder.1.weight"),
+    quantize=(
+        r"^(layers|noise_refiner|context_refiner|sigvq_refiner)\.\d+\.attention\."
+        r"(to_q|to_k|to_v|to_out\.0)\.weight$",
+        r"^(layers|noise_refiner|context_refiner|sigvq_refiner)\.\d+\.feed_forward\.(w1|w2|w3)\.weight$",
+    ),
+    keep=(
+        r"^(all_x_embedder|all_final_layer|cap_embedder|semantic_embedder|sigvq_embedder|"
+        r"t_embedder|x_pad_token|cap_pad_token|sigvq_pad_token)(\.|$)",
+        r"(^|\.)adaLN_modulation(\.|$)",
+    ),
+    exclude=UNIVERSAL_EXCLUDE,
+    runtime_status="experimental",
+    notes="LLaDa-Image DiT (LLaDa-Image_ComfyUI). Main/refiner attention and SwiGLU linears are "
+          "quantized; embedders, pad tokens, adaLN modulation and the final layer stay at source "
+          "precision. The pack's int8 loader accepts only int8_tensorwise (optionally ConvRot); "
+          "use int8 or int8-convrot.",
+))
+
+
+_register(FamilyPolicy(
+    family="audio8",
+    comfyui_classes=("Audio8",),  # node-pack loader, not a ComfyUI model class
+    inline_layer_config=True,
+    detect_primary=("model.layers.0.attention.wqkv.weight", "model.layers.0.feed_forward.w2.weight",
+                    "model.codebook_embeddings.weight", "model.fast_embeddings.weight",
+                    "model.fast_output.weight"),
+    detect_hints=("_assets.tokenizer_json",),
+    quantize=(
+        r"^(model\.)?layers\.\d+\.attention\.(wqkv|wo)\.weight$",
+        r"^(model\.)?layers\.\d+\.feed_forward\.(w1|w2|w3)\.weight$",
+    ),
+    keep=(
+        r"^(model\.)?(embeddings|codebook_embeddings|norm|fast_project_in|fast_embeddings|"
+        r"fast_layers|fast_norm|fast_output)(\.|$)",
+        r"^(codec|_assets)(\.|$)",
+    ),
+    exclude=UNIVERSAL_EXCLUDE,
+    runtime_status="experimental",
+    notes="ComfyUI-Audio8 single-file bundle (ArkTTS). Slow-transformer attention and SwiGLU linears "
+          "are quantized, matching the pack's default int8 profile; the fast transformer, "
+          "embeddings, output head, codec and tokenizer asset stay at source precision. The "
+          "896-wide model needs int8 or int8-convrot with --int8-convrot-groupsize 64.",
+))
+
+
+_register(FamilyPolicy(
+    family="zonos3",
+    comfyui_classes=("Zonos3",),  # node-pack loader, not a ComfyUI model class
+    detect_primary=("block_attnres_queries", "multi_output.weight", "speaker_projection.weight",
+                    "layers.0.feed_forward.router.router_linear.weight"),
+    quantize=(), keep=(), exclude=UNIVERSAL_EXCLUDE,
+    runtime_status="unsupported",
+    notes="Zonos3 Mini Turbo LM: detection only. The pack's engine reads raw tensors, quantizes "
+          "only its MoE expert banks with a per-row bank codec and requires its own metadata; any "
+          "dense layer this quantizer writes would not load. Use the pack's converter.",
+))
+
+
+_register(FamilyPolicy(
+    family="qwen3_tts",
+    comfyui_classes=("Qwen3TTS",),  # node-pack loader, not a ComfyUI model class
+    detect_primary=("talker.model.text_embedding.weight", "talker.model.codec_embedding.weight",
+                    "talker.codec_head.weight", "talker.model.layers.0.self_attn.q_proj.weight"),
+    detect_hints=("talker.code_predictor.model.layers.0.self_attn.q_proj.weight",),
+    quantize=(), keep=(), exclude=UNIVERSAL_EXCLUDE,
+    runtime_status="unsupported",
+    notes="Qwen3-TTS 12 Hz talker/code predictor: detection only. ComfyUI-Qwen3-TTS-Quant loads its "
+          "own q3tts.metadata layer manifest beside a config directory, which this quantizer does "
+          "not write. Use the pack's quantizer.",
+))
+
+
+_register(FamilyPolicy(
     family="wan",
     comfyui_classes=("WAN21_T2V", "WAN21_CausalAR_T2V", "WAN21_I2V", "WAN21_FunControl2V",
                      "WAN21_Camera", "WAN22_Camera", "WAN21_Vace", "WAN21_HuMo",
                      "WAN22_S2V", "WAN22_Animate", "WAN22_T2V", "WAN_Animate2", "WAN21_FlowRVS",
-                     "WAN21_SCAIL", "WAN21_SCAIL2", "WAN22_WanDancer"),
+                     "WAN21_SCAIL", "WAN21_SCAIL2", "WAN22_WanDancer", "WAN22_RelayVSR"),
     detect_primary=("head.modulation",),
     detect_hints=("blocks.0.self_attn.q.weight", "blocks.0.cross_attn.k.weight",
                   "patch_embedding.weight", "txt_embedding.weight"),
@@ -1154,9 +1352,7 @@ _register(FamilyPolicy(
 
 
 for _fam, _cls, _signature in (
-        ("rt_detr_v4", ("RT_DETR_v4",), "encoder.pan_blocks.1.cv4.conv.weight"),
-        ("depth_anything3", ("DepthAnything3",), "backbone.embeddings.patch_embeddings.projection.weight"),
-        ("sam3", ("SAM3", "SAM31"), "detector.backbone.vision_backbone.trunk.blocks.0.attn.qkv.weight")):
+        ("rt_detr_v4", ("RT_DETR_v4",), "encoder.pan_blocks.1.cv4.conv.weight"),):
     _register(FamilyPolicy(
         family=_fam, comfyui_classes=_cls,
         detect_primary=(_signature,),
@@ -1167,6 +1363,42 @@ for _fam, _cls, _signature in (
               "the mixed-precision (quantized) loader; W4A8 output would not "
               "be consumable. Conversion refused unless --architecture forces it.",
     ))
+
+
+_register(FamilyPolicy(
+    family="depth_anything3",
+    comfyui_classes=("DepthAnything3",),
+    detect_primary=("backbone.embeddings.patch_embeddings.projection.weight",),
+    detect_hints=("head.scratch.refinenet1.out_conv.weight",
+                  "backbone.encoder.layer.0.attention.attention.query.weight"),
+    quantize=(
+        r"^(model\.)?backbone\.encoder\.layer\.\d+\.(attention\.attention\.(query|key|value)|"
+        r"attention\.output\.dense|mlp\.(fc1|fc2|weights_in|weights_out))\.weight$",
+    ),
+    keep=(r"(^|\.)(head|cam_enc|cam_dec|embeddings|layernorm|layer_scale\d*)(\.|$)",),
+    exclude=UNIVERSAL_EXCLUDE[:2],
+    runtime_status="experimental",
+    notes="Depth Anything 3: only the DINOv2 backbone encoder linears are quantized (ComfyUI builds "
+          "them with the model's mixed-precision operations). Patch embedding, camera encoder/decoder, "
+          "QK norms, layer scales and the DPT head stay at source precision.",
+))
+
+
+_register(FamilyPolicy(
+    family="sam3", comfyui_classes=("SAM3", "SAM31"),
+    detect_primary=("detector.backbone.vision_backbone.trunk.blocks.0.attn.qkv.weight",),
+    quantize=(
+        r"^detector\.backbone\.vision_backbone\.trunk\.blocks\.\d+\."
+        r"(attn\.(qkv|proj)|mlp\.(fc1|fc2))\.weight$",
+    ),
+    keep=(r"^(detector\.(transformer|segmentation_head|geometry_encoder|dot_prod_scoring)|tracker|"
+          r"detector\.backbone\.(language_backbone|vision_backbone\.(convs|propagation_convs|"
+          r"trunk\.(patch_embed|pos_embed|ln_pre))))(\.|$)",),
+    exclude=UNIVERSAL_EXCLUDE,
+    runtime_status="experimental",
+    notes="SAM 3 / 3.1: only the vision trunk ViT block linears are quantized; the detector "
+          "transformer, tracker, language backbone, necks and heads stay at source precision.",
+))
 
 
 TEXT_ENCODER_EXCLUDE = (
