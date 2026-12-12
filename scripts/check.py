@@ -46,8 +46,9 @@ def main(argv=None) -> int:
         run('-m', 'unittest', 'discover', '-s', 'tests/cpu', '-t', '.', '-q')
         if args.cuda:
             # Required integration must fail, never pass by skipping the suite.
-            run('-c', "import torch; from native_quantizer.runtime.kitchen import require_w6a8_api; "
-                "assert torch.cuda.is_available(), 'CUDA is required'; require_w6a8_api()",
+            run('-c', "import torch; from native_quantizer.formats import WIDTH_FORMATS; "
+                "from native_quantizer.runtime.kitchen import require_width_api; "
+                "assert torch.cuda.is_available(), 'CUDA is required'; [require_width_api(fmt) for fmt in WIDTH_FORMATS]",
                 environment=env)
             for path in sorted((ROOT / 'tests/cuda').glob('test_*.py')):
                 run('-m', 'unittest', '-v', 'tests.cuda.' + path.stem, environment=env)

@@ -11,13 +11,14 @@ from native_quantizer.calibration import CalibrationStats
 from native_quantizer.codecs.packing import unpack_int4_signed
 from native_quantizer.codecs.rotation import build_hadamard, rotate_activation
 from native_quantizer.codecs.w4a8 import decode_w4a8_runtime_weight
-from native_quantizer.codecs.w6a8 import decode_w6a8_runtime_weight
+from native_quantizer.codecs.widths import decode_width_runtime_weight
 from native_quantizer.errors import PolicyError
+from native_quantizer.formats import WIDTH_FORMATS
 from native_quantizer.identity import (
     FORMAT_INT8,
     FORMAT_W4A4,
     FORMAT_W4A8,
-    FORMAT_W6A8,
+    GROUPED_INT8_FORMATS,
     INT8_SCALE_MAX,
     W4A4_EMISSION_MAX,
 )
@@ -109,8 +110,8 @@ def _simulate_quantized_chunk(original_chunk: torch.Tensor,
         wscale = tensors["_scale"].float().reshape(1, -1)
         return ((act_q.float() @ w_int.T)
                 * act_scale * wscale)
-    if fmt == FORMAT_W6A8:
-        w_int8 = decode_w6a8_runtime_weight(tensors[""], tensors["_s_rel"], group_size)
+    if fmt in WIDTH_FORMATS:
+        w_int8 = decode_width_runtime_weight(tensors, fmt, group_size)
         return (act_q.float() @ w_int8.float().T) * act_scale * tensors["_s_channel"].float()[None, :]
     if fmt == FORMAT_W4A8:
         # the runtime GEMM operates in the ConvRot basis: int8 activation
@@ -137,7 +138,7 @@ def runtime_output_rel_l2(original: torch.Tensor,
     target runtime (4 on eager regardless of linear_dtype, 4 or 8 on CUDA)."""
     x = activations.float()
     y_ref = x @ original.float().T
-    if fmt in (FORMAT_W4A4, FORMAT_W4A8, FORMAT_W6A8, 'int8-convrot'):
+    if fmt in (FORMAT_W4A4, *GROUPED_INT8_FORMATS, 'int8-convrot'):
         h = build_hadamard(convrot_groupsize, device=x.device, dtype=torch.float32)
         x_rot = rotate_activation(x, h, convrot_groupsize)
     else:

@@ -16,7 +16,7 @@ If `AGENTS.local.md` exists, read it too. It holds one checkout's private settin
 ## Contracts to preserve
 
 - Source files, quality gates, format metadata, bounded work, resume identity and atomic publication.
-- W4A8, W6A8 and mixed conversions resume; other formats restart atomically. Leave rejected resume
+- W3A8 to W6A8 and mixed conversions resume; other formats restart atomically. Leave rejected resume
   journals unchanged.
 - `--optimizer none` stays the default, and the original encoding stays a candidate under MSE.
   See [MSE optimization](docs/mse-optimization.md).
@@ -63,6 +63,6 @@ python scripts/check.py --comfy-root /path/to/ComfyUI --cuda
 | Format advice for users | [Choosing a format](docs/choosing-a-format.md) |
 | Support and quality claims | [Support](docs/support.md), [validation](docs/release-validation.md) |
 | Mixed precision and calibration | [Adaptive mixed](docs/adaptive-mixed.md), [Kitchen pipeline](docs/kitchen-pipeline.md) |
-| Six-bit format | [W6A8](docs/w6a8.md) |
+| Three, five and six-bit formats | [W6A8, W5A8, W3A8](docs/w6a8.md) |
 | Official layer recipes | [Comfy-Org recipes](docs/models/comfy-org-recipes.md) |
 | One model family | Matching file in `docs/models/` |

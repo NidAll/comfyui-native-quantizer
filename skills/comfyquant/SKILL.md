@@ -1,6 +1,6 @@
 ---
 name: comfyquant
-description: Quantize a diffusion model, audio model or text encoder for ComfyUI with the comfyquant CLI, and choose the format for the user's GPU. Use when someone wants a ComfyUI safetensors model to be smaller or fit their VRAM, asks which of INT8, W4A8, W6A8, FP8 or NVFP4 suits their hardware, or needs to verify a converted checkpoint. Not for GGUF, or for adding a new architecture to the quantizer.
+description: Quantize a diffusion model, audio model or text encoder for ComfyUI with the comfyquant CLI, and choose the format for the user's GPU. Use when someone wants a ComfyUI safetensors model to be smaller or fit their VRAM, asks which of INT8, W6A8, W5A8, W4A8, FP8 or NVFP4 suits their hardware, or needs to verify a converted checkpoint. Not for GGUF, or for adding a new architecture to the quantizer.
 ---
 
 # Quantize a model with comfyquant
@@ -61,7 +61,8 @@ comfyquant --no-config MODEL.safetensors --inspect
 
 Give the reason in a sentence and label the evidence exactly as the guide does: run on
 real models, synthetic only, or from code. Do not promise a speed, a VRAM figure or a
-quality level. If the choice is unclear, use `int8-convrot`.
+quality level. If the choice is unclear, use `int8-convrot`. Offer `w3a8` only when the
+user asks for the smallest file, and call it experimental.
 
 ## 5. Dry run
 
@@ -74,7 +75,7 @@ The log has one line per tensor. Read the `candidate layers` or `quantized layer
 then search for a tensor only when the count looks wrong.
 
 Compare the number of selected layers with the model's guide when it gives one. Very few
-selected layers means little will be saved: find out why before continuing. `w4a8` and
+selected layers means little will be saved: find out why before continuing. `w3a8` to
 `w6a8` print the expected output size; for other formats, estimate it from the size table in
 the format guide. A `mixed` dry run analyses the weights, so it can
 take minutes on a large model.
@@ -95,7 +96,7 @@ On failure, read the message and change one thing:
 | --- | --- |
 | GPU out of memory | Smaller `--max-memory`, then `--device cpu` |
 | Not enough disk space | Another drive for `--output`; some formats need 3× the input size |
-| Interrupted `w4a8`, `w6a8` or `mixed` run | The same command with `--resume` |
+| Interrupted `w3a8` to `w6a8` or `mixed` run | The same command with `--resume` |
 | Error gate refused the file | A less aggressive format or `--optimizer mse`; do not just raise the gate |
 
 ## 7. Test in ComfyUI

@@ -16,9 +16,10 @@ from native_quantizer.architectures.policies import (
 )
 from native_quantizer.checkpoint_io.types import CheckpointInfo
 from native_quantizer.codecs.w4a8 import w4_weight_is_quantizable
-from native_quantizer.codecs.w6a8 import w6_weight_is_quantizable
+from native_quantizer.codecs.widths import width_weight_is_quantizable
 from native_quantizer.dtypes import FLOAT_DTYPES, torch_dtype_name
 from native_quantizer.errors import PolicyError
+from native_quantizer.formats import WIDTH_FORMATS
 from native_quantizer.identity import (
     COMPONENT_ALL,
     COMPONENT_AUTO,
@@ -27,7 +28,6 @@ from native_quantizer.identity import (
     COMPONENT_TEXT_ENCODER,
     FORMAT_INT8,
     FORMAT_MIXED,
-    FORMAT_W6A8,
     GROUPED_INT8_FORMATS,
     W4A8_CONVROT_GROUPSIZE,
 )
@@ -200,10 +200,9 @@ def classify_tensors(info: CheckpointInfo, detection: DetectionResult,
         effective_min_numel = (min_numel if min_numel is not None
                                else policy.min_weight_numel)
         if fmt in GROUPED_INT8_FORMATS:
-            predicate = w6_weight_is_quantizable if fmt == FORMAT_W6A8 else w4_weight_is_quantizable
-            ok, why = predicate(
-                meta.shape, meta.dtype, effective_group_size,
-                W4A8_CONVROT_GROUPSIZE)
+            shape_args = (meta.shape, meta.dtype, effective_group_size, W4A8_CONVROT_GROUPSIZE)
+            ok, why = (width_weight_is_quantizable(fmt, *shape_args) if fmt in WIDTH_FORMATS
+                       else w4_weight_is_quantizable(*shape_args))
             if not ok:
                 decisions.append(TensorDecision(
                     name, DecisionKind.KEEP,

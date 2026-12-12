@@ -5,13 +5,13 @@ import argparse
 import dataclasses
 import shlex
 
-from native_quantizer.formats import NATIVE_FORMATS
+from native_quantizer.formats import NATIVE_FORMATS, WIDTH_FORMATS
 
 
 def format_records() -> list[dict]:
     return [
         {'cli': 'w4a8', 'algorithm': 'asym_w4a8_int8', 'backend': 'embedded reference'},
-        {'cli': 'w6a8', 'algorithm': 'w6a8_int8', 'backend': 'comfy-kitchen >= 0.2.36'},
+        *[{'cli': spec.cli, 'algorithm': fmt, 'backend': spec.backend_note} for fmt, spec in WIDTH_FORMATS.items()],
         {'cli': 'mixed', 'algorithm': 'per-layer native formats', 'backend': 'W6A8 opt-in (--enable-w6a8)'},
         *[{**dataclasses.asdict(spec), 'backend': 'comfy-kitchen' if spec.kitchen_class else 'PyTorch / embedded'}
           for spec in NATIVE_FORMATS.values()]]

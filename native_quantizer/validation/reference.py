@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import torch
 
-from native_quantizer.codecs.w6a8 import decode_w6a8_runtime_weight, validate_w6_tensors
+from native_quantizer.codecs.widths import decode_width_runtime_weight, validate_width_tensors
 
 
 def reference_hadamard(size: int) -> torch.Tensor:
@@ -83,7 +83,7 @@ def reference_decode_int8(q: torch.Tensor, scale: torch.Tensor,
     return (_reference_rotate(decoded, convrot_groupsize) if convrot_groupsize else decoded).to(output_dtype)
 
 
-def reference_decode_w6a8(packed, s_rel, s_channel, group_size=16, convrot_groupsize=256):
-    validate_w6_tensors({"": packed, "_s_rel": s_rel, "_s_channel": s_channel}, group_size, convrot_groupsize)
-    rotated = decode_w6a8_runtime_weight(packed, s_rel, group_size).float() * s_channel.float()[:, None]
+def reference_decode_width(tensors, fmt, group_size=16, convrot_groupsize=256):
+    validate_width_tensors(tensors, fmt, group_size, convrot_groupsize)
+    rotated = decode_width_runtime_weight(tensors, fmt, group_size).float() * tensors["_s_channel"].float()[:, None]
     return _reference_rotate(rotated, convrot_groupsize)

@@ -25,18 +25,18 @@ from native_quantizer.codecs.bounded import _chunk_rows_for_budget, _quant_work_
 from native_quantizer.optimization import OptimizationConfig, layer_activations, read_optimization_metadata
 from native_quantizer.codecs.packing import unpack_int4_signed, unpack_w4
 from native_quantizer.codecs.rotation import _is_power_of_four
-from native_quantizer.codecs.w6a8 import pack_w6, unpack_w6
+from native_quantizer.codecs.widths import pack_codes, unpack_codes
 from native_quantizer.dtypes import TORCH_TO_SAFE
 from native_quantizer.files import sha256_file, sha256_safetensors_payload
-from native_quantizer.formats import FORMAT_TO_KITCHEN_LAYOUT
+from native_quantizer.formats import FORMAT_TO_KITCHEN_LAYOUT, WIDTH_FORMATS, format_scale_suffixes
 from native_quantizer.identity import (
     FORMAT_INT8,
     FORMAT_MIXED,
     FORMAT_W4A4,
     FORMAT_W4A8,
-    FORMAT_W6A8,
     GROUPED_INT8_FORMATS,
     INT8_MAX_REL_L2,
+    LAYER_FORMATS,
     METADATA_KEY_EXT,
     METADATA_KEY_QUANT,
     MIXED_FORMATS,
@@ -51,12 +51,12 @@ from native_quantizer.planning.metrics import TensorMetrics, _MetricAccumulator,
 from native_quantizer.planning.types import ConversionPlan
 from native_quantizer.runtime.capabilities import EnvironmentInfo
 from native_quantizer.utils import human_bytes, json_dumps
-from native_quantizer.validation.contracts import w6a8_checkpoint_contract, w6a8_extension_contract
+from native_quantizer.validation.contracts import width_checkpoint_contract, width_extension_contract
 from native_quantizer.validation.reference import (
     reference_decode_int8,
     reference_decode_w4a4,
     reference_decode_w4a8,
-    reference_decode_w6a8,
+    reference_decode_width,
 )
 
 
@@ -210,6 +210,7 @@ class Validator:
                 expected_schema = ("comfy_wxa8/v2" if self.plan.fmt == FORMAT_MIXED
                                    else "comfy_wxa8/v1")
                 expected_revision = format_revision(self.plan.fmt)
+                width = WIDTH_FORMATS.get(self.plan.fmt)
                 schema_ok = (
                     schema_ok
                     and ext_payload.get("schema") == expected_schema
@@ -235,8 +236,8 @@ class Validator:
                         # v1 (single-format w4a8): W4A8-global fields
                         (not is_mixed_plan
                          and quant_block.get("activation_bits") == 8
-                         and quant_block.get("weight_bits") == (6 if self.plan.fmt == FORMAT_W6A8 else 4)
-                         and quant_block.get("packing") == ("int6-nibble-high2-plane" if self.plan.fmt == FORMAT_W6A8 else "int4-nibble-lsb")
+                         and quant_block.get("weight_bits") == (width.bits if width else 4)
+                         and quant_block.get("packing") == (width.packing if width else "int4-nibble-lsb")
                          and quant_block.get("scale_dtype") == "fp8_e4m3fn")
                         or
                         # v2 (mixed): mode + per-format activation semantics +
@@ -260,9 +261,10 @@ class Validator:
                     and bool(re.fullmatch(
                         r"[0-9a-f]{64}", output_block["tensor_data_sha256"]))
                 )
-                w6_groups = {d.group_size for d in self.plan.quantized_layers() if d.format == FORMAT_W6A8}
-                if w6_groups:
-                    schema_ok = schema_ok and w6a8_extension_contract(ext_payload, w6_groups)
+                for fmt in WIDTH_FORMATS:
+                    groups = {d.group_size for d in self.plan.quantized_layers() if d.format == fmt}
+                    if groups:
+                        schema_ok = schema_ok and width_extension_contract(fmt, ext_payload, groups)
                 self.check("extension-metadata-schema", schema_ok,
                            "required fields, revision and architecture"
                            if schema_ok else
@@ -315,7 +317,7 @@ class Validator:
                         conf_ok = False
                         continue
                     lfmt = value.get("format")
-                    if lfmt != dec.format or lfmt not in MIXED_FORMATS:
+                    if lfmt != dec.format or lfmt not in LAYER_FORMATS:
                         conf_ok = False
                         continue
                     if lfmt in GROUPED_INT8_FORMATS:
@@ -358,9 +360,9 @@ class Validator:
                                 gs = cgs = 0
                             w = inv_st.get_slice(layer + ".weight")
                             n, k2 = w.get_shape()
-                            if lfmt == FORMAT_W6A8:
+                            if lfmt in WIDTH_FORMATS:
                                 src = self.info.by_name(layer + ".weight") if self.info else None
-                                w6a8_checkpoint_contract(inv_st, layer, conf, src.shape if src else None)
+                                width_checkpoint_contract(inv_st, layer, conf, src.shape if src else None)
                             elif lfmt == FORMAT_W4A8:
                                 srel = inv_st.get_slice(layer + ".weight_s_rel")
                                 sch = inv_st.get_slice(layer + ".weight_s_channel")
@@ -520,21 +522,25 @@ class Validator:
                         }.get(d.format, self.plan.detection.policy.max_rel_l2)
                         bounds_used[d.layer] = recon_bound
                         pack_ok = True
-                        if d.format == FORMAT_W6A8:
+                        if d.format in WIDTH_FORMATS:
+                            bits = WIDTH_FORMATS[d.format].bits
                             n, k = int(orig.shape[0]), int(orig.shape[1])
                             rows = _chunk_rows_for_budget(k, n, max_mem, d.format) if bounded else n
                             acc = _MetricAccumulator(d.name)
                             original_view = reader.read_tensor(d.name)
                             for r0 in range(0, n, rows):
                                 r1 = min(n, r0 + rows)
-                                packed = st.get_slice(d.layer + ".weight")[r0:r1]
-                                dq = reference_decode_w6a8(packed,
-                                    st.get_slice(d.layer + ".weight_s_rel")[r0:r1],
-                                    st.get_slice(d.layer + ".weight_s_channel")[r0:r1],
+                                tensors = {
+                                    s: st.get_tensor(d.layer + ".weight" + s) if s == "_codebook"
+                                    else st.get_slice(d.layer + ".weight" + s)[r0:r1]
+                                    for s in format_scale_suffixes(d.format)}
+                                packed = tensors[""]
+                                dq = reference_decode_width(tensors, d.format,
                                     d.group_size, d.convrot_groupsize)
                                 acc.update(original_view[r0:r1], dq, None)
-                                pack_ok = pack_ok and torch.equal(pack_w6(unpack_w6(packed)), packed)
-                                del packed, dq
+                                pack_ok = pack_ok and torch.equal(
+                                    pack_codes(unpack_codes(packed, bits), bits), packed)
+                                del tensors, packed, dq
                             m = acc.finish()
                         elif bounded:
                             n, k = int(orig.shape[0]), int(orig.shape[1])
@@ -644,8 +650,8 @@ class Validator:
                 scale_detail = f"{d.name}: quantized decision has no layer name"
                 break
             try:
-                if d.format == FORMAT_W6A8:
-                    w6a8_checkpoint_contract(st, d.layer, {"convrot": True,
+                if d.format in WIDTH_FORMATS:
+                    width_checkpoint_contract(st, d.layer, {"format": d.format, "convrot": True,
                         "group_size": d.group_size, "convrot_groupsize": d.convrot_groupsize})
                     n_scale += 1
                     continue
@@ -765,11 +771,11 @@ class Validator:
         if full_validation:
             required_formats = sorted({
                 d.format for d in self.plan.quantized_layers()
-                if d.format in MIXED_FORMATS})
+                if d.format in LAYER_FORMATS})
             if self.env.has_comfy_kitchen:
                 layout_attr = {
                     FORMAT_W4A8: "comfy_kitchen_has_w4a8_layout",
-                    FORMAT_W6A8: "comfy_kitchen_has_w6a8_api",
+                    **{f: f"comfy_kitchen_has_{spec.cli}_api" for f, spec in WIDTH_FORMATS.items()},
                     FORMAT_W4A4: "comfy_kitchen_has_w4a4_layout",
                     FORMAT_INT8: "comfy_kitchen_has_int8_layout",
                 }

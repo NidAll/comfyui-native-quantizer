@@ -20,7 +20,7 @@ from native_quantizer.optimization import OptimizationConfig
 from native_quantizer.checkpoint_io.types import CheckpointInfo, TensorMeta
 from native_quantizer.dtypes import FLOAT_DTYPES, torch_dtype_name
 from native_quantizer.files import _atomic_write_json, _fsync_parent
-from native_quantizer.formats import FORMAT_TO_KITCHEN_LAYOUT, NATIVE_FORMATS
+from native_quantizer.formats import FORMAT_TO_KITCHEN_LAYOUT, NATIVE_FORMATS, WIDTH_FORMATS
 from native_quantizer.identity import (
     COMPONENT_AUTO,
     COMPONENT_DIFFUSION,
@@ -31,6 +31,7 @@ from native_quantizer.identity import (
     FORMAT_MIXED,
     FORMAT_W4A8,
     FORMAT_W6A8,
+    LAYER_FORMATS,
     MIXED_FORMATS,
     format_revision,
     get_converter_version,
@@ -215,7 +216,7 @@ def render_text_report(report: Dict[str, Any]) -> str:
     a(f"architecture      : {report.get('architecture')} (confidence {report.get('detection_confidence')})")
     a(f"components        : {report.get('components')} "
       f"(detected {report.get('detected_component')})")
-    if report.get("format") != FORMAT_W6A8:
+    if report.get("format") not in WIDTH_FORMATS:
         a(f"W4A8 codebook     : {report.get('codebook_mode')}")
     a(f"unet prefix       : {report.get('unet_prefix')}")
     a(f"input             : {report.get('input_kind')} ({', '.join(report.get('input_files', []))})")
@@ -371,16 +372,17 @@ def build_report(info: CheckpointInfo, plan: ConversionPlan, env: EnvironmentInf
                  quant_rows: List[str]) -> Dict[str, Any]:
     required_layouts = sorted({
         FORMAT_TO_KITCHEN_LAYOUT[d.format]
-        for d in plan.quantized_layers() if d.format in MIXED_FORMATS})
+        for d in plan.quantized_layers() if d.format in LAYER_FORMATS})
     comp = [
         "comfy-kitchen >= 0.2.36 with %s" % (
             ", ".join(required_layouts) or "AsymW4A8Int8Layout"),
         "ComfyUI >= 0.31.0 with the selected native quantization algorithms",
-        "CUDA: PyTorch cu130+, SM >= 8.0; ROCm: triton >= 3.7; eager works anywhere",
+        "CUDA: PyTorch cu130+, SM >= 8.0 (SM >= 7.5 from comfy-kitchen 0.2.43); ROCm: triton >= 3.7; eager works anywhere",
     ]
-    if plan.fmt == FORMAT_W6A8 or any(d.format == FORMAT_W6A8 for d in plan.quantized_layers()):
-        comp[:2] = ["comfy-kitchen >= 0.2.36 with explicit six-bit API",
-                    "ComfyUI >= 0.38.0 with native w6a8_int8 registration"]
+    for fmt, spec in WIDTH_FORMATS.items():
+        if plan.fmt == fmt or any(d.format == fmt for d in plan.quantized_layers()):
+            comp[:2] = [f"comfy-kitchen >= {spec.min_kitchen} with explicit {spec.word}-bit API",
+                        f"ComfyUI >= {spec.min_comfyui} with native {fmt} registration"]
     if plan.fmt == FORMAT_MIXED:
         mp = plan.mixed_plan or {}
         runtime = mp.get("runtime") or {}
@@ -403,7 +405,7 @@ def build_report(info: CheckpointInfo, plan: ConversionPlan, env: EnvironmentInf
         "architecture": result.architecture, "detection_confidence": result.confidence,
         "detected_component": result.policy.component,
         "components": getattr(args, "components", COMPONENT_AUTO),
-        "codebook_mode": None if plan.fmt == FORMAT_W6A8 else getattr(args, "codebook_mode", "auto"),
+        "codebook_mode": None if plan.fmt in WIDTH_FORMATS else getattr(args, "codebook_mode", "auto"),
         "w6a8_enabled": plan.fmt == FORMAT_W6A8 or getattr(args, "enable_w6a8", False),
         "w6a8_group_size": getattr(args, "w6a8_group_size", 16),
         "unet_prefix": result.unet_prefix,
@@ -558,7 +560,8 @@ def _write_reports(args: Any, report: Dict[str, Any]) -> None:
 def native_format_table() -> None:
     print('format          ComfyUI algorithm             conversion backend')
     print('w4a8            asym_w4a8_int8                embedded reference')
-    print('w6a8            w6a8_int8                    comfy-kitchen >= 0.2.36')
+    for fmt, spec in WIDTH_FORMATS.items():
+        print(f'{spec.cli:16}{fmt:30}{spec.backend_note}')
     print('mixed           per-layer W4A8/W4A4/INT8      W6A8 opt-in (--enable-w6a8)')
     for f in NATIVE_FORMATS.values():
         print(f'{f.cli:16}{(f.algorithm or "precision conversion"):30}'

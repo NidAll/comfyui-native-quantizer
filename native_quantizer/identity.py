@@ -36,7 +36,13 @@ FORMAT_W4A8 = "asym_w4a8_int8"
 FORMAT_W6A8 = "w6a8_int8"
 
 
-GROUPED_INT8_FORMATS = (FORMAT_W4A8, FORMAT_W6A8)
+FORMAT_W5A8 = "w5a8_int8"
+
+
+FORMAT_W3A8 = "w3a8_int8"
+
+
+GROUPED_INT8_FORMATS = (FORMAT_W4A8, FORMAT_W6A8, FORMAT_W5A8, FORMAT_W3A8)
 
 
 FORMAT_MIXED = "mixed"
@@ -48,7 +54,10 @@ FORMAT_W4A4 = "convrot_w4a4"
 FORMAT_INT8 = "int8_tensorwise"
 
 
-MIXED_FORMATS = (FORMAT_W4A8, FORMAT_W4A4, FORMAT_INT8, FORMAT_W6A8)
+MIXED_FORMATS = (FORMAT_W4A8, FORMAT_W4A4, FORMAT_INT8, FORMAT_W6A8)   # planner candidates
+
+
+LAYER_FORMATS = (*MIXED_FORMATS, FORMAT_W5A8, FORMAT_W3A8)   # every format a planned layer can carry
 
 
 FORMAT_ORIGINAL = "original"   # planner-only candidate: keep at source precision
@@ -152,8 +161,16 @@ FORMAT_W4A8_REVISION = "asym-w4a8-int8-r1"
 FORMAT_W6A8_REVISION = "kitchen-w6a8-int8-r1"
 
 
+FORMAT_W5A8_REVISION = "kitchen-w5a8-int8-r1"
+
+
+FORMAT_W3A8_REVISION = "kitchen-w3a8-int8-r1"
+
+
 def format_revision(fmt):
-    return {FORMAT_W6A8: FORMAT_W6A8_REVISION, FORMAT_MIXED: FORMAT_MIXED_REVISION}.get(fmt, FORMAT_W4A8_REVISION)
+    return {FORMAT_W6A8: FORMAT_W6A8_REVISION, FORMAT_W5A8: FORMAT_W5A8_REVISION,
+            FORMAT_W3A8: FORMAT_W3A8_REVISION,
+            FORMAT_MIXED: FORMAT_MIXED_REVISION}.get(fmt, FORMAT_W4A8_REVISION)
 
 
 MAX_SAFETENSORS_HEADER_SIZE = 100_000_000
@@ -180,7 +197,12 @@ COMFYUI_PR_HEAD = "8c3a2b27c37bd34e87b58846baf962407c92843c"
 COMFYUI_BASE = "bdcb886a4705a03cf40f4a7226de9fc7c059fc90"
 
 
-W4A8_KERNEL_MIN_SM = (8, 0)
+# Kitchen 0.2.43 added the Turing INT8 GEMM to the grouped 3 to 6-bit kernels;
+# earlier releases accelerate them from SM 8.0 only.
+GROUPED_KERNEL_MIN_SM = (7, 5)
+
+
+GROUPED_TURING_MIN_KITCHEN = (0, 2, 43)
 
 
 TRITON_MIN_VERSION = (3, 7)

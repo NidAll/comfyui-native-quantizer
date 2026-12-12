@@ -112,15 +112,17 @@ opt-in; its calibration gates do not establish near-lossless model quality.
 | `int4-convrot` | Packed INT4 with ConvRot and an INT4 execution request |
 | `w4a8` | Codebook INT4 with FP8 group scales and FP32 channel scales; INT8 decode grid |
 | `w6a8` | Uniform six-bit weights with FP8 group scales and FP32 channel scales; INT8 decode grid |
+| `w5a8` | Uniform five-bit weights, stored and executed like W6A8 |
+| `w3a8` | Experimental: three-bit codes into a fixed eight-level table, otherwise like W4A8 |
 | `mixed` | Per-layer W4A4/W4A8/INT8; optional W6A8 and INT8 ConvRot candidates |
 | `fp8-e4m3`, `fp8-e5m2` | FP8 with one FP32 tensor scale |
 | `nvfp4` | E2M1 values, E4M3 block scales and an FP32 tensor scale |
 | `mxfp8` | E4M3 values and E8M0 block scales |
 | `fp16`, `bf16` | Precision casts; no MSE quantization-scale optimization |
 
-W6A8 requires Kitchen's explicit six-bit API and native ComfyUI registration.
+W6A8, W5A8 and W3A8 require a Kitchen release with that width and native ComfyUI registration.
 Block formats require compatible layout APIs; accelerated inference needs an
-appropriate backend. See [support](docs/support.md) and [W6A8](docs/w6a8.md).
+appropriate backend. See [support](docs/support.md) and [W6A8, W5A8 and W3A8](docs/w6a8.md).
 
 ## Architecture and input coverage
 
@@ -149,7 +151,7 @@ Comfy-Org artifact's exact layer selection and per-layer 16/64/256 ConvRot setti
 The metadata-only extractor checks layouts without downloading model weights.
 
 `--max-memory` budgets temporary conversion work, excluding mmap pages, framework
-overhead and allocator caches. W4A8, W6A8 and mixed conversions support matching
+overhead and allocator caches. W3A8 to W6A8 and mixed conversions support matching
 resume journals. Other formats restart atomically. NVFP4/MXFP8 require a sufficient
 whole-layer budget. These limits describe conversion, not inference VRAM.
 

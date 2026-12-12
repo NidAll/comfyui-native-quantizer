@@ -45,7 +45,7 @@ from native_quantizer.codecs.w4a8 import (
     quantize_w4a8_weight,
     w4_weight_is_quantizable,
 )
-from native_quantizer.codecs.w6a8 import pack_w6, unpack_w6
+from native_quantizer.codecs.widths import pack_codes, unpack_codes
 from native_quantizer.dtypes import TORCH_TO_SAFE, tensor_to_bytes
 from native_quantizer.errors import (
     CalibrationError,
@@ -60,7 +60,7 @@ from native_quantizer.errors import (
 )
 from native_quantizer.execution.mixed import ConversionEngine, _SimulatedCrash
 from native_quantizer.files import _publish_output, sha256_file, sha256_safetensors_payload
-from native_quantizer.formats import quantized_format_bytes
+from native_quantizer.formats import WIDTH_FORMATS, quantized_format_bytes
 from native_quantizer.identity import (
     COMPONENT_ALL,
     COMPONENT_AUTO,
@@ -70,6 +70,8 @@ from native_quantizer.identity import (
     FORMAT_MIXED,
     FORMAT_W4A4,
     FORMAT_W4A8,
+    FORMAT_W3A8,
+    FORMAT_W5A8,
     FORMAT_W6A8,
     METADATA_KEY_EXT,
     METADATA_KEY_QUANT,
@@ -3087,17 +3089,19 @@ def _selftest_args(out: str, fmt: str, resume: bool = False, overwrite: bool = F
     return ns
 
 
-def _test_w6_wire_format() -> str:
-    codes = torch.arange(64).repeat(3, 4)
-    packed = pack_w6(codes)
-    assert tuple(packed.shape) == (3, 192)
-    assert torch.equal(unpack_w6(packed), codes)
-    assert quantized_format_bytes(3, 256, FORMAT_W6A8, 16) == 636
-    return "six-bit boundaries and independent plane packing"
+def _test_width_wire_formats() -> str:
+    for fmt, total in ((FORMAT_W6A8, 636), (FORMAT_W5A8, 540), (FORMAT_W3A8, 380)):
+        bits = WIDTH_FORMATS[fmt].bits
+        codes = torch.arange(1 << bits).repeat(3, 256 >> bits)
+        packed = pack_codes(codes, bits)
+        assert tuple(packed.shape) == (3, 256 * bits // 8)
+        assert torch.equal(unpack_codes(packed, bits), codes)
+        assert quantized_format_bytes(3, 256, fmt, 16) == total
+    return "3, 5 and 6-bit boundaries and independent plane packing"
 
 
 SELF_TEST_CASES: List[Tuple[str, Callable[[], str]]] = [
-            ("w6-wire-format", _test_w6_wire_format),
+            ("width-wire-formats", _test_width_wire_formats),
 
             ("w4-pack-roundtrip", _test_w4_pack_roundtrip),
             ("nonfinite-policy", _test_nonfinite_policy),

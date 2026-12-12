@@ -99,7 +99,7 @@ class ConversionOptions:
 def validate_conversion_options(args) -> None:
     from native_quantizer.optimization import OptimizationConfig
     OptimizationConfig.from_options(args)
-    from native_quantizer.formats import FORMAT_ALIASES, NATIVE_FORMATS
+    from native_quantizer.formats import FORMAT_ALIASES, NATIVE_FORMATS, PLANNED_FORMATS
     from native_quantizer.config import DEFAULT_CHOICES
 
     choices = {**DEFAULT_CHOICES, 'components': ('auto', 'diffusion', 'text_encoder', 'all'),
@@ -118,7 +118,7 @@ def validate_conversion_options(args) -> None:
             raise UsageError('--int8-convrot-groupsize requires int8-convrot and size 16, 64 or 256')
         if args.reference_recipe:
             raise UsageError('--reference-recipe owns ConvRot group sizes')
-    if args.format not in ('w4a8', 'w6a8', 'mixed') and args.format not in NATIVE_FORMATS:
+    if args.format not in PLANNED_FORMATS and args.format not in NATIVE_FORMATS:
         raise UsageError(f'unknown conversion format {args.format!r}')
     if args.resume and args.overwrite:
         raise UsageError("--resume and --overwrite are mutually exclusive")
@@ -148,7 +148,7 @@ def validate_conversion_options(args) -> None:
         raise UsageError("--w6a8-group-size must be a positive multiple of 16")
     if args.group_size is not None and args.group_size != 16:
         raise UsageError(
-            "--group-size must be 16: only the validated W4A8 configuration "
+            "--group-size must be 16: only the validated grouped configuration "
             "(group_size=16, convrot_groupsize=256) is supported by the "
             "production runtime")
 

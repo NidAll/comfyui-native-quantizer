@@ -25,6 +25,8 @@ byte/error limits take precedence; an unsatisfied gate aborts publication.
 | W4A4 | Signed nibbles in INT8 `[N,K/2]`, even index in low nibble, FP32 row scales; rotation group 64 | Native INT4 on compatible dispatch with `linear_dtype=int4`; otherwise packed GEMV or INT8 expansion |
 | W4A8 | INT8 `[N,K/2]`, FP8 group scales, FP32 channel scales and 16-entry codebook; group 16, ConvRot 256 | Fused packed GEMV where available; otherwise INT8 decode workspace |
 | W6A8 | INT8 `[N,3K/4]`, FP8 `[N,K/G]`, FP32 channel scales; G defaults to 16, ConvRot 256 | Six-bit codes decode onto INT8; explicit mixed opt-in |
+| W5A8 | As W6A8 with INT8 `[N,5K/8]`; G 16 | Five-bit codes decode onto INT8; not a mixed candidate |
+| W3A8 | INT8 `[N,3K/8]`, scales as W4A8, 8-entry codebook; G 16 | Three-bit codes decode onto INT8; experimental, not a mixed candidate |
 
 W4A4 scoring follows effective activation precision. Uncertain dispatch evaluates
 both activation variants conservatively. A storage name alone does not certify

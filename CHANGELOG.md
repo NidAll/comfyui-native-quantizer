@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Add `--format w5a8` (five-bit weights, about 35% of BF16) and the experimental
+  `--format w3a8` (three-bit weights, about 22%), ComfyUI's native `w5a8_int8` and
+  `w3a8_int8`. Both need comfy-kitchen 0.2.42+ and ComfyUI 0.47.0+ and support
+  validation, MSE optimization, streaming and resume. Mixed planning does not select
+  them. W4A8 and W6A8 tensors and resumable jobs are unchanged.
+- Correct the hardware advice for RTX 20, GTX 16 and T4: from comfy-kitchen 0.2.43
+  these GPUs accelerate W3A8 to W6A8. The runtime check, output metadata and reports
+  said SM 8.0 was required.
+- The six-bit helpers of the legacy Python facade (`pack_w6`, `w6a8_api_available`
+  and similar) became `pack_codes`, `width_api_available` and so on, with the format
+  or bit width as an argument. `native_quantizer.api` is unchanged.
 - Add a guide to choosing a format by GPU, a public `AGENTS.md`, and two agent skills:
   `comfyquant` for converting models and `comfyui-quantizer-architecture` for adding families.
 - Add the `direct3d_v3` family for Direct3D-V3 (512, 1024 and 1536). INT8 ConvRot

@@ -17,7 +17,8 @@ from native_quantizer.codecs.bounded import (
 )
 from native_quantizer.codecs.dispatch import dequantize_weight_by_format
 from native_quantizer.errors import PolicyError
-from native_quantizer.identity import FORMAT_W4A8, FORMAT_W6A8, W4A8_ALS_ITERS
+from native_quantizer.formats import WIDTH_FORMATS
+from native_quantizer.identity import FORMAT_W4A8, W4A8_ALS_ITERS
 from native_quantizer.planning.metrics import SensitivityAnalyzer, _MetricAccumulator
 from native_quantizer.planning.mixed import MixedPlanner
 from native_quantizer.planning.types import DecisionKind, TensorDecision
@@ -45,11 +46,11 @@ def apply_sensitivity_prepass(info: CheckpointInfo,
                                or analyzer.calibration.layers.get(decision.layer))
                 if layer_stats is not None:
                     activations = layer_stats["samples"]
-            if decision.format == FORMAT_W6A8:
+            if decision.format in WIDTH_FORMATS:
                 scorer = MixedPlanner("conservative", analyzer.calibration, max_mem, device,
-                                      compute_dtype, enable_w6a8=True,
-                                      w6a8_group_size=decision.group_size, optimization=optimization)
-                metrics = scorer._evaluate_format(reader, decision, FORMAT_W6A8)
+                                      compute_dtype, w6a8_group_size=decision.group_size,
+                                      optimization=optimization)
+                metrics = scorer._evaluate_format(reader, decision, decision.format)
                 metrics.name = decision.name
                 analyzer.results[decision.name] = metrics
             elif _quant_work_bytes(meta, optimization=optimization) <= max_mem:

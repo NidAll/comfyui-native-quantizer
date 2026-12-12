@@ -149,19 +149,18 @@ def nearest_grid(weight, levels, channel):
 def optimize_grouped(weight, tensors, fmt, group_size, config, activations=None, transform=None):
     """Refine FP8 relative scales and FP32 channel scales on the INT8 decode grid.
 
-    Keep the existing fitted W4 codebook / Kitchen W6 search as the seed. Group
+    Keep the existing fitted W4 codebook / Kitchen width search as the seed. Group
     candidates use rounded/clamped INT8 levels, not ideal real-valued levels.
     """
     from native_quantizer.codecs.packing import unpack_w4
-    from native_quantizer.codecs.w6a8 import unpack_w6, pack_w6
-    from native_quantizer.identity import FORMAT_W6A8
-    six = fmt == FORMAT_W6A8
+    from native_quantizer.codecs.widths import level_table, pack_codes, unpack_codes
+    from native_quantizer.formats import WIDTH_FORMATS
+    spec = WIDTH_FORMATS.get(fmt)
     n, k = weight.shape
     grouped = weight.float().reshape(n, -1, group_size)
-    table = (torch.arange(64, device=weight.device).float() - 32 if six
-             else tensors['_codebook'].float())
+    table = level_table(tensors, fmt) if spec else tensors['_codebook'].float()
     rel, channel = tensors['_s_rel'], tensors['_s_channel']
-    codes = (unpack_w6(tensors['']) if six else unpack_w4(tensors[''])).reshape_as(grouped).long()
+    codes = (unpack_codes(tensors[''], spec.bits) if spec else unpack_w4(tensors[''])).reshape_as(grouped).long()
     objective = ErrorObjective(weight, config, activations, transform)
 
     def values(c, r):
@@ -202,7 +201,7 @@ def optimize_grouped(weight, tensors, fmt, group_size, config, activations=None,
         c = nearest_grid(grouped, levels, ch)
         consider(c, best_rel, ch)
     unsigned = best_codes.reshape(n, k)
-    packed = (pack_w6(unsigned) if six else
+    packed = (pack_codes(unsigned, spec.bits) if spec else
               ((unsigned[:, 0::2] & 15) | ((unsigned[:, 1::2] & 15) << 4)).to(torch.int8))
     return {**tensors, '': packed.contiguous(), '_s_rel': best_rel.contiguous(),
             '_s_channel': best_channel.contiguous()}

@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from native_quantizer.errors import QuantizerError, UsageError
-from native_quantizer.formats import FORMAT_ALIASES, NATIVE_FORMATS
+from native_quantizer.formats import FORMAT_ALIASES, NATIVE_FORMATS, PLANNED_FORMATS
 from native_quantizer.reporting import native_format_table
 from native_quantizer.utils import parse_size
 
@@ -28,7 +28,7 @@ def interactive_setup(args: Any) -> None:
     while True:
         value = input(f'Format [{args.format}]: ').strip() or args.format
         value = FORMAT_ALIASES.get(value, value)
-        if value in ('w4a8', 'w6a8', 'mixed', *NATIVE_FORMATS):
+        if value in PLANNED_FORMATS or value in NATIVE_FORMATS:
             args.format = value
             break
         print('Choose a format from the table.')

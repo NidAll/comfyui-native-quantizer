@@ -13,6 +13,7 @@ model/format/backend combination.
 | Compute | Environment-supplied PyTorch; CPU CI uses 2.11.0 |
 | Kitchen extra | comfy-kitchen >=0.2.36,<0.3 with the requested layout APIs |
 | W6A8 consumer | Explicit Kitchen six-bit API and ComfyUI registration of `w6a8_int8` |
+| W5A8, W3A8 consumer | comfy-kitchen >=0.2.42 and ComfyUI >=0.47.0 (`w5a8_int8`, `w3a8_int8`); W3A8 is experimental |
 | Hub input | Optional `hub` extra; downloads require explicit input options |
 
 Lightweight imports, help and catalogs work without PyTorch. GPU builds must
@@ -51,7 +52,7 @@ Current checks and commands are in [validation](release-validation.md).
 Unevaluated combinations remain experimental. Reconstruction gates measure
 weight or sampled activation error; they do not guarantee perceptual quality.
 
-W4A8/W6A8/mixed resume only matching jobs. Other formats restart atomically.
+W3A8 to W6A8 and mixed resume only matching jobs. Other formats restart atomically.
 Original dimensions are preserved. Odd-row fallback and graph limitations are
 covered in [W6A8](w6a8.md). Working-memory budgets do not describe total process
 memory or inference residency.

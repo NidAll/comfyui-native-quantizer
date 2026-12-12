@@ -22,15 +22,20 @@ from native_quantizer.codecs.native import _native_encode
 from native_quantizer.codecs.optimization import ErrorObjective
 from native_quantizer.errors import CalibrationError, PolicyError, UsageError, OutputError
 from native_quantizer.execution.mixed import ConversionEngine, _SimulatedCrash
-from native_quantizer.formats import NATIVE_FORMATS
-from native_quantizer.identity import FORMAT_INT8, FORMAT_W4A4, FORMAT_W4A8, FORMAT_W6A8
+from native_quantizer.formats import NATIVE_FORMATS, PLANNED_FORMATS, WIDTH_FORMATS
+from native_quantizer.identity import FORMAT_INT8, FORMAT_W4A4, FORMAT_W4A8
 from native_quantizer.optimization import OptimizationConfig
 from native_quantizer.options import ConversionOptions, validate_conversion_options
-from native_quantizer.runtime.kitchen import _native_kitchen, w6a8_api_available
-from native_quantizer.validation.reference import reference_decode_w4a8, reference_decode_w4a4, reference_decode_w6a8
+from native_quantizer.runtime.kitchen import _native_kitchen, width_api_available
+from native_quantizer.validation.reference import reference_decode_w4a8, reference_decode_w4a4, reference_decode_width
 
 WEIGHT = 'double_blocks.0.img_attn.qkv.weight'
-FORMATS = (FORMAT_INT8, FORMAT_W4A4, FORMAT_W4A8, FORMAT_W6A8)
+FORMATS = (FORMAT_INT8, FORMAT_W4A4, FORMAT_W4A8, *WIDTH_FORMATS)
+
+
+def needs_newer_kitchen(fmt):
+    fmt = PLANNED_FORMATS.get(fmt, fmt)
+    return fmt in WIDTH_FORMATS and not width_api_available(fmt)
 
 
 def same_bytes(a, b):
@@ -77,7 +82,7 @@ class MSETests(unittest.TestCase):
 
     def test_optional_mode_preserves_baseline_payloads(self):
         for fmt in FORMATS:
-            if fmt == FORMAT_W6A8 and not w6a8_api_available():
+            if needs_newer_kitchen(fmt):
                 continue
             with self.subTest(fmt=fmt):
                 a, b = self.encode(self.w, fmt), self.encode(self.w, fmt, OptimizationConfig())
@@ -87,7 +92,7 @@ class MSETests(unittest.TestCase):
         fixtures = [self.w, self.w * torch.exp(self.w.abs()), torch.zeros_like(self.w),
                     torch.where(self.w > 1, self.w, 0), self.w * 1e-8]
         for fmt in FORMATS:
-            if fmt == FORMAT_W6A8 and not w6a8_api_available():
+            if needs_newer_kitchen(fmt):
                 continue
             for w in fixtures:
                 with self.subTest(fmt=fmt, maximum=float(w.abs().max())):
@@ -101,7 +106,7 @@ class MSETests(unittest.TestCase):
         x = self.x.clone(); x[:, 1:10] = x[:, :1]
         cfg = OptimizationConfig('mse', 'activation')
         for fmt in FORMATS:
-            if fmt == FORMAT_W6A8 and not w6a8_api_available():
+            if needs_newer_kitchen(fmt):
                 continue
             with self.subTest(fmt=fmt):
                 a = self.decode(self.encode(self.w, fmt), fmt)
@@ -118,13 +123,13 @@ class MSETests(unittest.TestCase):
     def test_row_chunk_determinism_and_source_immutability(self):
         original = self.w.clone()
         for fmt in FORMATS:
-            if fmt == FORMAT_W6A8 and not w6a8_api_available():
+            if needs_newer_kitchen(fmt):
                 continue
             with self.subTest(fmt=fmt):
                 full = self.encode(self.w, fmt, self.cfg)
                 pieces = [self.encode(w, fmt, self.cfg) for w in self.w.split(5)]
-                if fmt == FORMAT_W4A8:
-                    # auto codebook is fixed on this Gaussian fixture.
+                if "_codebook" in full:
+                    # The W4A8 auto codebook is fixed on this Gaussian fixture.
                     joined = {key: full[key] if key == '_codebook' else torch.cat([p[key] for p in pieces]) for key in full}
                 else:
                     joined = {key: torch.cat([p[key] for p in pieces]) for key in full}
@@ -134,14 +139,12 @@ class MSETests(unittest.TestCase):
         self.assertTrue(torch.equal(self.w, original))
 
     def test_grouped_native_reference_decode_consensus(self):
-        for fmt, reference in ((FORMAT_W4A8, reference_decode_w4a8), (FORMAT_W6A8, reference_decode_w6a8)):
-            if fmt == FORMAT_W6A8 and not w6a8_api_available():
+        for fmt in (FORMAT_W4A8, *WIDTH_FORMATS):
+            if needs_newer_kitchen(fmt):
                 continue
             p = self.encode(self.w, fmt, self.cfg)
-            args = (p[''], p['_s_rel'], p['_s_channel'])
-            if fmt == FORMAT_W4A8:
-                args += (p['_codebook'],)
-            expected = reference(*args, 16, 256)
+            expected = (reference_decode_w4a8(p[''], p['_s_rel'], p['_s_channel'], p['_codebook'], 16, 256)
+                        if fmt == FORMAT_W4A8 else reference_decode_width(p, fmt, 16, 256))
             torch.testing.assert_close(self.decode(p, fmt), expected, rtol=1e-5, atol=2e-6)
         p = self.encode(self.w, FORMAT_W4A4, self.cfg)
         torch.testing.assert_close(self.decode(p, FORMAT_W4A4), reference_decode_w4a4(p[''], p['_scale'], 256))
@@ -185,8 +188,8 @@ class MSETests(unittest.TestCase):
             self.assertTrue(all(same_bytes(first[k], second[k]) for k in first))
 
     def test_planned_formats_and_mixed_use_selected_optimizer(self):
-        for fmt in ('w4a8', 'w6a8', 'mixed'):
-            if fmt == 'w6a8' and not w6a8_api_available():
+        for fmt in PLANNED_FORMATS:
+            if needs_newer_kitchen(fmt):
                 continue
             with self.subTest(fmt=fmt):
                 output, _, metadata = self.convert(fmt, error_threshold=.25,
@@ -201,8 +204,8 @@ class MSETests(unittest.TestCase):
 
     def test_bounded_fitted_codebook_and_writer_match_full(self):
         for mode in ('fixed', 'auto', 'fit'):
-            for fmt in ('w4a8', 'w6a8'):
-                if fmt == 'w6a8' and not w6a8_api_available():
+            for fmt in (cli for cli in PLANNED_FORMATS if cli != 'mixed'):
+                if needs_newer_kitchen(fmt):
                     continue
                 with self.subTest(mode=mode, fmt=fmt):
                     _, first, _ = self.convert(fmt, codebook_mode=mode)
@@ -218,8 +221,8 @@ class MSETests(unittest.TestCase):
     def test_calibration_all_engines_and_explicit_missing_coverage(self):
         path = self.root / 'calibration.npz'
         np.savez(path, **{WEIGHT: self.x.numpy()})
-        for fmt in ('int8-convrot', 'fp8-e4m3', 'nvfp4', 'mxfp8', 'w4a8', 'w6a8', 'mixed'):
-            if fmt == 'w6a8' and not w6a8_api_available():
+        for fmt in ('int8-convrot', 'fp8-e4m3', 'nvfp4', 'mxfp8', *PLANNED_FORMATS):
+            if needs_newer_kitchen(fmt):
                 continue
             with self.subTest(fmt=fmt):
                 self.convert(fmt, calibration_source=str(path), mse_objective='activation', error_threshold=.3,
@@ -300,8 +303,8 @@ class MSETests(unittest.TestCase):
         from native_quantizer.metadata import read_quant_metadata
         ops, _ = load_comfy_cpu()
         import comfy_kitchen as kitchen
-        for fmt in ('int8', 'int8-convrot', 'w4a4', 'fp8-e4m3', 'fp8-e5m2', 'nvfp4', 'mxfp8', 'w4a8', 'w6a8'):
-            if fmt == 'w6a8' and not w6a8_api_available():
+        for fmt in ('int8', 'int8-convrot', 'w4a4', 'fp8-e4m3', 'fp8-e5m2', 'nvfp4', 'mxfp8', 'w4a8', 'w6a8', 'w5a8', 'w3a8'):
+            if needs_newer_kitchen(fmt):
                 continue
             with self.subTest(fmt=fmt):
                 output, sd, _ = self.convert(fmt)
@@ -332,7 +335,7 @@ class MSETests(unittest.TestCase):
 
     def test_nonfinite_and_shape_safeguards_stay_enforced(self):
         for fmt in FORMATS:
-            if fmt == FORMAT_W6A8 and not w6a8_api_available():
+            if needs_newer_kitchen(fmt):
                 continue
             broken = self.w.clone(); broken[0, 0] = float('nan')
             with self.subTest(fmt=fmt), self.assertRaises(PolicyError):

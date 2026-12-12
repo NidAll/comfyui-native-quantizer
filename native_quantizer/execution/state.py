@@ -11,6 +11,8 @@ from native_quantizer.dtypes import torch_dtype_name
 from native_quantizer.files import sha256_file
 from native_quantizer.identity import (
     COMPONENT_AUTO,
+    FORMAT_W3A8,
+    FORMAT_W5A8,
     FORMAT_W6A8,
     FORMAT_W6A8_REVISION,
     QUANT_ALGORITHM_REVISION,
@@ -99,6 +101,8 @@ def _plan_hash(info: CheckpointInfo, plan: ConversionPlan, args: Any,
             "shape": list(e["shape"]), "nbytes": e["nbytes"],
         } for e in plan.output_entries],
     }
+    if plan.fmt in (FORMAT_W5A8, FORMAT_W3A8):
+        options.update(kitchen_version=kitchen_version())
     if plan.fmt == FORMAT_W6A8 or getattr(args, "enable_w6a8", False):
         options.update(w6a8_group_size=getattr(args, "w6a8_group_size", 16),
                        enable_w6a8=getattr(args, "enable_w6a8", False),

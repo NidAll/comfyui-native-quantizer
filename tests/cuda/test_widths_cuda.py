@@ -1,5 +1,5 @@
-"""Synthetic published W6A8 checkpoints through native ComfyUI CUDA loading.
-Run separately where CUDA is visible: python -m unittest -v tests.cuda.test_w6a8_cuda
+"""Synthetic published W6A8, W5A8 and W3A8 checkpoints through native ComfyUI CUDA loading.
+Run separately where CUDA is visible: python -m unittest -v tests.cuda.test_widths_cuda
 Timing records contain no machine identity and cover small synthetic linears only.
 """
 import contextlib
@@ -16,12 +16,13 @@ from safetensors import safe_open
 from safetensors.torch import save_file
 import comfyui_native_quantizer as q
 
-@unittest.skipUnless(torch.cuda.is_available() and q.w6a8_api_available(), 'CUDA and Kitchen W6A8 API required')
-class W6A8CudaTests(unittest.TestCase):
+@unittest.skipUnless(torch.cuda.is_available() and q.width_api_available(q.FORMAT_W5A8),
+                     'CUDA and Kitchen >= 0.2.42 required')
+class WidthCudaTests(unittest.TestCase):
     def test_published_outputs_native_forward_movement_and_graph(self):
         records = self._probe_rows(64) + self._probe_rows(65)
         self.assertTrue(all(record['graph_replay'] for record in records if record['n'] == 64))
-        self.assertEqual(len(records), 12)
+        self.assertEqual(len(records), 20)
 
     def _probe_rows(self, n):
         import comfy_kitchen as kitchen
@@ -34,28 +35,31 @@ class W6A8CudaTests(unittest.TestCase):
             weight=torch.randn(n,256,generator=torch.Generator().manual_seed(123)) / 16
             source=root/'source.safetensors'
             save_file({name:weight,'img_in.weight':torch.randn(32,256)},str(source))
-            for group in (16,32,64):
-                output=root/f'g{group}.safetensors'
+            for fmt,group in ((q.FORMAT_W6A8,16),(q.FORMAT_W6A8,32),(q.FORMAT_W6A8,64),
+                              (q.FORMAT_W5A8,16),(q.FORMAT_W3A8,16)):
+                cli=q.WIDTH_FORMATS[fmt].cli
+                group_option=('--w6a8-group-size',str(group)) if fmt==q.FORMAT_W6A8 else ()
+                output=root/f'{cli}-g{group}.safetensors'
                 with contextlib.redirect_stdout(io.StringIO()):
-                    status=q.main([str(source),'--format','w6a8','--output',str(output),
-                                   '--w6a8-group-size',str(group),'--architecture','flux','--validate','--yes',
+                    status=q.main([str(source),'--format',cli,'--output',str(output),
+                                   *group_option,'--architecture','flux','--validate','--yes',
                                    '--max-memory','32M','--device','cuda','--progress','off'])
                 self.assertEqual(status,0)
                 self.assertTrue(q.verify_output(str(output))['ok'])
                 with safe_open(str(output),framework='pt') as st:
-                    state={'weight'+suffix:st.get_tensor(name+suffix) for suffix in ('','_s_rel','_s_channel')}
+                    state={'weight'+suffix:st.get_tensor(name+suffix) for suffix in q.format_scale_suffixes(fmt)}
                     conf=json.loads(st.metadata()[q.METADATA_KEY_QUANT])['layers'][name[:-7]]
                 state['comfy_quant']=torch.tensor(list(json.dumps(conf).encode()),dtype=torch.uint8)
                 module=ops.mixed_precision_ops(compute_dtype=torch.bfloat16).Linear(256,n,bias=False,device='cpu')
                 module.load_state_dict(state,strict=True)
                 module.to('cuda').to('cpu').to('cuda')
-                cls=q.require_w6a8_api()
+                cls=q.require_width_api(fmt)
                 params=cls.Params(scale=state['weight_s_rel'],s_channel=state['weight_s_channel'],
-                    group_size=group,convrot_groupsize=256,codebook=None,orig_dtype=torch.bfloat16,orig_shape=(n,256))
+                    group_size=group,convrot_groupsize=256,codebook=state.get('weight_codebook'),orig_dtype=torch.bfloat16,orig_shape=(n,256))
                 from comfy_kitchen.tensor import QuantizedTensor
                 direct=QuantizedTensor(state['weight'],'AsymW4A8Int8Layout',params).to('cuda')
                 for batch in (1,64):
-                    with self.subTest(group=group,batch=batch), torch.inference_mode(), kitchen.use_backend('cuda'):
+                    with self.subTest(format=fmt,group=group,batch=batch), torch.inference_mode(), kitchen.use_backend('cuda'):
                         x=torch.randn(batch,256,device='cuda',dtype=torch.bfloat16)
                         torch.cuda.synchronize()
                         baseline=torch.cuda.memory_allocated()
@@ -95,7 +99,7 @@ class W6A8CudaTests(unittest.TestCase):
                         clone=ops.mixed_precision_ops(compute_dtype=torch.bfloat16).Linear(256,n,bias=False,device='cuda')
                         clone.load_state_dict(saved,strict=True)
                         torch.testing.assert_close(clone(x),actual,atol=0,rtol=0)
-                        records.append(dict(format=q.FORMAT_W6A8,group_size=group,n=n,k=256,m=batch,
+                        records.append(dict(format=fmt,group_size=group,n=n,k=256,m=batch,
                             first_ms=first,warm_ms=warm,first_temporary_peak_bytes=first_peak,
                             warm_temporary_peak_bytes=peak,native_loader=True,graph_replay=graph_ok,graph_note=graph_note,
                             exact_direct_agreement=True,native_save_reload=True))

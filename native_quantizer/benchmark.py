@@ -9,7 +9,7 @@ import torch
 from pathlib import Path
 
 from native_quantizer import identity
-from native_quantizer.codecs import dispatch, rotation, w4a4, w6a8
+from native_quantizer.codecs import dispatch, rotation, w4a4, widths
 from native_quantizer.planning import metrics
 from native_quantizer.runtime.costs import runtime_fingerprint
 
@@ -28,7 +28,7 @@ def run(n, k, m, repeats, comfy_root=None, w6a8_group_size=16, formats=None, opt
     w = torch.randn(n, k) * (k ** -0.5)
     x = torch.randn(m, k, device='cuda', dtype=torch.bfloat16)
     results = []
-    w6a8.validate_w6_shape(k, w6a8_group_size)
+    widths.validate_width_shape(identity.FORMAT_W6A8, k, w6a8_group_size)
     for fmt, bits in (formats or ((identity.FORMAT_INT8, 8), (identity.FORMAT_W4A4, 4),
                       (identity.FORMAT_W4A4, 8), (identity.FORMAT_W4A8, 8), (identity.FORMAT_W6A8, 8))):
         group = w6a8_group_size if fmt == identity.FORMAT_W6A8 else 16

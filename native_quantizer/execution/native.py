@@ -170,7 +170,7 @@ def _check_native_request(args: Any, spec: NativeFormat, optimization: Optimizat
             log().warning('limiting conversion budget to 75%% of currently free GPU memory')
             args.max_memory = max(4096, int(free * 0.75))
     if args.group_size is not None:
-        raise UsageError('--group-size belongs to W4A8; native layout group sizes are fixed')
+        raise UsageError('--group-size belongs to the grouped W3A8 to W5A8 formats; native layout group sizes are fixed')
     return device
 
 

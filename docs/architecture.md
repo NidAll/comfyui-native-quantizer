@@ -25,7 +25,7 @@ Paths below are relative to `native_quantizer/`.
 | `cli/`, `application.py` | CLI presentation and conversion orchestration |
 | `checkpoint_io/`, `files.py` | Discovery, shards, bounded I/O, identities and publication |
 | `architectures/` | Detection, component policies and key mapping |
-| `formats.py`, `codecs/` | Layout contracts, encoding, packing and rotation |
+| `formats.py`, `codecs/` | Layout contracts, encoding, packing and rotation; `WIDTH_FORMATS` describes the 3, 5 and 6-bit layouts |
 | `optimization.py`, `codecs/optimization.py` | Optimizer configuration/provenance and native-grid searches |
 | `planning/` | Metrics, sensitivity and mixed selection |
 | `execution/` | Planned execution, streaming and resume journals |
@@ -75,7 +75,7 @@ engine execution, validation and publication) sharing one request context.
 encoding and quality gating in their own functions. Phases keep the original
 statement order, so safety checks still run before any work they protect.
 
-W4A8, W6A8 and mixed conversions use a planned, resumable engine. Resume requires
+W3A8 to W6A8 and mixed conversions use a planned, resumable engine. Resume requires
 matching source identities, options, layouts and staged data. MSE identities also
 include the optimizer revision and selected activation contents.
 

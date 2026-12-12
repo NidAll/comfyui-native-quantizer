@@ -6,7 +6,7 @@ import argparse
 
 from native_quantizer.errors import UsageError
 from native_quantizer.options import validate_conversion_options
-from native_quantizer.formats import FORMAT_ALIASES, NATIVE_FORMATS
+from native_quantizer.formats import FORMAT_ALIASES, NATIVE_FORMATS, PLANNED_FORMATS
 from native_quantizer.identity import (
     CODEBOOK_MODES,
     COMPONENT_AUTO,
@@ -41,7 +41,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--output", metavar="PATH", default=None,
                    help="output checkpoint path (required for conversion)")
     p.add_argument("--format", type=lambda v: FORMAT_ALIASES.get(v, v),
-                   choices=["w4a8", "w6a8", "mixed", *NATIVE_FORMATS], default="w4a8",
+                   choices=[*PLANNED_FORMATS, *NATIVE_FORMATS], default="w4a8",
                    help="output format; --list-formats shows backend requirements and native algorithm names")
     p.add_argument("--components",
                    type=lambda value: value.strip().lower().replace("-", "_"),
@@ -146,7 +146,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         "dtype; auto keeps the original dtype")
     p.add_argument("--group-size", type=int, default=None,
                    help="quantization group size; only 16 is supported (the "
-                        "validated W4A8 configuration with convrot 256)")
+                        "validated W3A8 to W5A8 configuration with convrot 256)")
     p.add_argument("--min-quantized-byte-fraction", type=float, default=None,
                    metavar="F",
                    help="abort when the quantized share of policy-targeted 2D "

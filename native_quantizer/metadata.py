@@ -13,7 +13,7 @@ from native_quantizer.checkpoint_io.reader import RawSafetensorsFile
 from native_quantizer.checkpoint_io.types import CheckpointInfo
 from native_quantizer.dtypes import FLOAT_DTYPES, tensor_nbytes, torch_dtype_name
 from native_quantizer.errors import PolicyError
-from native_quantizer.formats import FORMAT_TO_KITCHEN_LAYOUT
+from native_quantizer.formats import FORMAT_TO_KITCHEN_LAYOUT, PLANNED_FORMATS, WIDTH_FORMATS
 from native_quantizer.identity import (
     COMFYUI_PR,
     COMFYUI_PR_HEAD,
@@ -28,14 +28,14 @@ from native_quantizer.identity import (
     FORMAT_W4A4,
     FORMAT_W4A8,
     FORMAT_W6A8,
-    FORMAT_W6A8_REVISION,
     GROUPED_INT8_FORMATS,
+    GROUPED_KERNEL_MIN_SM,
     LAYER_CONF_KEY,
+    LAYER_FORMATS,
     METADATA_KEY_QUANT,
     MIXED_FORMATS,
     TRITON_MIN_VERSION,
     W4A4_QUANT_GROUP_SIZE,
-    W4A8_KERNEL_MIN_SM,
     format_revision,
     get_algorithm_identity,
     get_converter_version,
@@ -106,7 +106,7 @@ def build_output_entries(info: CheckpointInfo, decisions: List[TensorDecision],
     """Compute the exact output tensor inventory (name, dtype, shape, nbytes)
     in deterministic write order: quantized layers first (original weight slot),
     then passthrough tensors in input order."""
-    if fmt not in (FORMAT_W4A8, FORMAT_W6A8, FORMAT_MIXED):
+    if fmt not in PLANNED_FORMATS.values():
         raise PolicyError(f"unknown quantization format {fmt!r}")
     entries: List[Dict[str, Any]] = []
     total = 0
@@ -119,10 +119,13 @@ def build_output_entries(info: CheckpointInfo, decisions: List[TensorDecision],
             meta = info.by_name(d.name)
             n, k = int(meta.shape[0]), int(meta.shape[1])
             base = f"{layer}.weight"
-            if d.format == FORMAT_W6A8:
-                payload = [(base, torch.int8, (n, 3 * k // 4)),
+            if d.format in WIDTH_FORMATS:
+                spec = WIDTH_FORMATS[d.format]
+                payload = [(base, torch.int8, (n, spec.bits * k // 8)),
                            (f"{layer}.weight_s_rel", torch.float8_e4m3fn, (n, k // d.group_size)),
                            (f"{layer}.weight_s_channel", torch.float32, (n,))]
+                if spec.codebook:
+                    payload.append((f"{layer}.weight_codebook", torch.float32, (len(spec.codebook),)))
             elif d.format == FORMAT_W4A8:
                 groups = k // d.group_size
                 extras = [
@@ -235,11 +238,12 @@ def build_extension_metadata(info: CheckpointInfo, plan: ConversionPlan,
         # v2 schema: the quantization block describes the heterogeneous
         # checkpoint (mode + per-format contracts + distribution), never
         # W4A8-global properties.
+        w6 = WIDTH_FORMATS[FORMAT_W6A8]
         fmt_details = {
             FORMAT_W6A8: {
-                "weight_bits": 6, "activation_bits": 8,
-                "weight_quantization": "uniform symmetric signed six-bit codes with FP8 grid scale search",
-                "scale_dtype": "fp8_e4m3fn", "packing": "int6-nibble-high2-plane",
+                "weight_bits": w6.bits, "activation_bits": 8,
+                "weight_quantization": w6.weight_quantization,
+                "scale_dtype": "fp8_e4m3fn", "packing": w6.packing,
                 "convrot": True, "convrot_groupsize": 256,
                 "group_size": getattr(args, "w6a8_group_size", 16),
             },
@@ -350,9 +354,10 @@ def build_extension_metadata(info: CheckpointInfo, plan: ConversionPlan,
             "passthrough_output_dtype": getattr(args, "output_dtype", "auto"),
             "chunked_layers": sorted(plan.chunked_layers),
         }
-    if plan.fmt == FORMAT_W6A8:
-        quant_block.update(weight_bits=6, packing="int6-nibble-high2-plane",
-            weight_quantization="uniform symmetric signed six-bit codes with FP8 grid scale search")
+    if plan.fmt in WIDTH_FORMATS:
+        spec = WIDTH_FORMATS[plan.fmt]
+        quant_block.update(weight_bits=spec.bits, packing=spec.packing,
+            weight_quantization=spec.weight_quantization)
         quant_block.pop("codebook_mode", None)
     conf = {
         "schema": "comfy_wxa8/v2" if is_mixed else "comfy_wxa8/v1",
@@ -401,7 +406,7 @@ def build_extension_metadata(info: CheckpointInfo, plan: ConversionPlan,
                 "merged": True,
                 "layouts": sorted({
                     FORMAT_TO_KITCHEN_LAYOUT[d.format]
-                    for d in quant_layers if d.format in MIXED_FORMATS
+                    for d in quant_layers if d.format in LAYER_FORMATS
                 }) or ["AsymW4A8Int8Layout"],
             },
             "comfyui": {
@@ -414,8 +419,9 @@ def build_extension_metadata(info: CheckpointInfo, plan: ConversionPlan,
                         ">= 0.31.0; upgrade the consumer if the algorithm is unavailable",
             },
             "cuda_backend": {
-                "requires": "PyTorch cu130+, SM >= 8.0",
-                "min_sm": list(W4A8_KERNEL_MIN_SM),
+                "requires": "PyTorch cu130+, SM >= 7.5 with comfy-kitchen >= 0.2.43 "
+                            "(SM >= 8.0 before)",
+                "min_sm": list(GROUPED_KERNEL_MIN_SM),
             },
             "triton_backend": {"requires": f"triton >= {TRITON_MIN_VERSION[0]}.{TRITON_MIN_VERSION[1]} (ROCm)"},
         },
@@ -462,24 +468,28 @@ def build_extension_metadata(info: CheckpointInfo, plan: ConversionPlan,
         'key_map': getattr(info, '_source_names', {}),
         'source_config': info.config,
     }
-    if any(item.format == FORMAT_W6A8 for item in quant_layers) or plan.fmt == FORMAT_W6A8:
-        conf["algorithm_identity"]["w6a8_format_revision"] = FORMAT_W6A8_REVISION
-        conf["compatibility"]["comfy_kitchen"].update(required_revision="0.2.36", pr=191,
-            six_bit_api_required=True)
-        conf["compatibility"]["comfyui"] = {"min_version": "0.38.0", "merged": True,
-            "note": "Native w6a8_int8 registration required; no loader patch"}
-        if plan.fmt == FORMAT_W6A8:
-            conf["algorithm_identity"]["quant_algorithm_rev"] = FORMAT_W6A8_REVISION
+    for fmt, spec in WIDTH_FORMATS.items():
+        if plan.fmt != fmt and not any(item.format == fmt for item in quant_layers):
+            continue
+        revision = format_revision(fmt)
+        conf["algorithm_identity"][f"{spec.cli}_format_revision"] = revision
+        conf["compatibility"]["comfy_kitchen"].update(required_revision=spec.min_kitchen, pr=spec.kitchen_pr,
+            **{f"{spec.word}_bit_api_required": True})
+        conf["compatibility"]["comfyui"] = {"min_version": spec.min_comfyui, "merged": True,
+            "note": f"Native {fmt} registration required; no loader patch"}
+        if plan.fmt == fmt:
+            conf["algorithm_identity"]["quant_algorithm_rev"] = revision
+            conf["algorithm_identity"].pop("w4a8_format_revision", None)
             conf["reproducibility"].pop("codebook_mode", None)
             conf["reproducibility"].pop("codebook_subsample_seed", None)
-        if plan.fmt == FORMAT_W6A8:
-            conf["algorithm_identity"].pop("w4a8_format_revision", None)
+        if fmt == FORMAT_W6A8:
+            conf["reproducibility"]["w6a8_group_size"] = getattr(args, "w6a8_group_size", 16)
         conf["reproducibility"].update(kitchen_version=kitchen_version(),
-            w6a8_group_size=getattr(args, "w6a8_group_size", 16),
             conversion_budget_bytes=getattr(args, "max_memory", None),
             chunk_budget_note="Across budgets, compare numerically; FP32 channel scales may differ by rounding")
-        conf["w6a8_provenance"] = {"implementation": "comfy-kitchen public six-bit API",
-            "minimum_kitchen_version": "0.2.36", "minimum_comfyui_version": "0.38.0",
-            "upstream": "https://github.com/Comfy-Org/comfy-kitchen/pull/191",
-            "bits": 6, "symmetric": True, "codebook": False, "scale_search": True}
+        conf[f"{spec.cli}_provenance"] = {"implementation": f"comfy-kitchen public {spec.word}-bit API",
+            "minimum_kitchen_version": spec.min_kitchen, "minimum_comfyui_version": spec.min_comfyui,
+            "upstream": f"https://github.com/Comfy-Org/comfy-kitchen/pull/{spec.kitchen_pr}",
+            "bits": spec.bits, "symmetric": True, "codebook": bool(spec.codebook),
+            "scale_search": not spec.codebook}
     return conf

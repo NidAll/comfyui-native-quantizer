@@ -32,7 +32,8 @@ remains an opt-in.
 | INT8 and INT8 ConvRot | FP32 row scales, clipping and alternating least squares; decoded INT8 values |
 | INT4 ConvRot / W4A4 | FP32 row scales, clipping and alternating least squares; native signed nibbles and existing ConvRot |
 | W4A8 | Existing adaptive codebook/ALS seed, FP8 E4M3 relative group scales and FP32 channel scales; nearest **rounded, saturated INT8** decoded levels |
-| W6A8 | Existing Kitchen six-bit scale search seed, FP8 relative group scales and FP32 channel scales; native six-bit packing and INT8 decode grid |
+| W6A8, W5A8 | Existing Kitchen scale search seed, FP8 relative group scales and FP32 channel scales; native packing and INT8 decode grid |
+| W3A8 | Fixed eight-level table, otherwise as W4A8 |
 | FP8 E4M3 and E5M2 | One FP32 tensor scale, clipping and least squares; actual dtype casts including subnormals and saturation |
 | NVFP4 | E4M3 block scales and FP32 tensor scale; actual E2M1 packing, native swizzle and Kitchen decode |
 | MXFP8 | Neighboring representable E8M0 block exponents, E4M3 data, native swizzle and Kitchen decode |
@@ -120,7 +121,7 @@ elementwise reduction option. Resume identities bind the optimizer revision,
 all search settings and the actual selected calibration rows, including cache
 hits. Rejected resume identities leave the journal unchanged.
 
-W4A8, W6A8 and mixed retain resumable execution. Other native formats retain
+W3A8 to W6A8 and mixed retain resumable execution. Other native formats retain
 atomic publication and restart from the beginning after interruption. Optimizer
 provenance lives in the converter extension, separate from loader configuration;
 source-free verification validates it when present. Outputs without optimizer

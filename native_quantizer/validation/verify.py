@@ -14,34 +14,34 @@ from native_quantizer.codecs.int8 import dequantize_int8_tensorwise_weight
 from native_quantizer.codecs.rotation import _is_power_of_four
 from native_quantizer.codecs.w4a4 import dequantize_w4a4_weight
 from native_quantizer.codecs.w4a8 import dequantize_w4a8_weight, validate_w4_shape
-from native_quantizer.codecs.w6a8 import pack_w6, unpack_w6, validate_w6_shape
+from native_quantizer.codecs.widths import pack_codes, unpack_codes, validate_width_shape
 from native_quantizer.dtypes import tensor_nbytes, torch_dtype_from_safe
 from native_quantizer.errors import PolicyError, ValidationError, UsageError
 from native_quantizer.optimization import read_optimization_metadata
 from native_quantizer.files import sha256_file, sha256_safetensors_payload
+from native_quantizer.formats import PLANNED_FORMATS, WIDTH_FORMATS, format_scale_suffixes
 from native_quantizer.identity import (
     DEFAULT_W4A4_LINEAR_DTYPE,
     FORMAT_INT8,
     FORMAT_MIXED,
     FORMAT_W4A4,
     FORMAT_W4A8,
-    FORMAT_W6A8,
+    LAYER_FORMATS,
     METADATA_KEY_EXT,
     METADATA_KEY_QUANT,
-    MIXED_FORMATS,
     W4A4_QUANT_GROUP_SIZE,
     W4A8_CONVROT_GROUPSIZE,
 )
 from native_quantizer.metadata import build_output_entries, read_quant_metadata
 from native_quantizer.planning.types import ConversionPlan, DecisionKind, TensorDecision
 from native_quantizer.utils import human_bytes
-from native_quantizer.validation.contracts import w6a8_checkpoint_contract, w6a8_extension_contract
+from native_quantizer.validation.contracts import width_checkpoint_contract, width_extension_contract
 from native_quantizer.validation.native import verify_native_output
-from native_quantizer.validation.reference import reference_decode_w6a8, reference_decode_int8
+from native_quantizer.validation.reference import reference_decode_width, reference_decode_int8
 
 
 def _fmt_display(fmt: Optional[str]) -> Optional[str]:
-    return {FORMAT_W4A8: "w4a8", FORMAT_W6A8: "w6a8"}.get(fmt, fmt)
+    return {algorithm: cli for cli, algorithm in PLANNED_FORMATS.items()}.get(fmt, fmt)
 
 
 def plan_from_output(output_path: str, detection: DetectionResult,
@@ -79,7 +79,7 @@ def plan_from_output(output_path: str, detection: DetectionResult,
             raise ValidationError(
                 f"{output_path}: malformed quantized-layer metadata entry")
         lfmt = conf.get("format")
-        if lfmt not in MIXED_FORMATS:
+        if lfmt not in LAYER_FORMATS:
             raise ValidationError(
                 f"{output_path}: incompatible format metadata for {layer!r} "
                 f"(unknown per-layer format {lfmt!r})")
@@ -105,9 +105,9 @@ def plan_from_output(output_path: str, detection: DetectionResult,
                     f"{output_path}: quantized layer {layer!r} has no matching "
                     "2D weight in the supplied original checkpoint")
             k = int(source_meta.shape[1])
-            if lfmt == FORMAT_W6A8:
+            if lfmt in WIDTH_FORMATS:
                 try:
-                    validate_w6_shape(k, group_size, convrot_groupsize)
+                    validate_width_shape(lfmt, k, group_size, convrot_groupsize)
                 except PolicyError as exc:
                     raise ValidationError(f"{layer}: {exc}") from exc
             elif lfmt == FORMAT_W4A8:
@@ -279,16 +279,19 @@ def verify_output(output_path: str) -> Dict[str, Any]:
     else:
         check("quant-metadata", False, f"{METADATA_KEY_QUANT} missing layers object")
 
-    if any(isinstance(conf, dict) and conf.get("format") == FORMAT_W6A8 for conf in layers.values()):
+    for fmt, spec in WIDTH_FORMATS.items():
+        confs = [conf for conf in layers.values() if isinstance(conf, dict) and conf.get("format") == fmt]
+        if not confs:
+            continue
         try:
             extension = json.loads(meta[METADATA_KEY_EXT])
             expected_hash = extension["output"]["tensor_data_sha256"]
             check("tensor-payload-hash", expected_hash == sha256_safetensors_payload(output_path),
-                  "W6A8 output payload integrity")
-            groups = {conf.get("group_size") for conf in layers.values()
-                      if isinstance(conf, dict) and conf.get("format") == FORMAT_W6A8}
-            schema_ok = w6a8_extension_contract(extension, groups)
-            check("w6a8-extension-contract", schema_ok, "six-bit format, revision, packing and group provenance")
+                  f"{spec.label} output payload integrity")
+            groups = {conf.get("group_size") for conf in confs}
+            schema_ok = width_extension_contract(fmt, extension, groups)
+            check(f"{spec.cli}-extension-contract", schema_ok,
+                  f"{spec.word}-bit format, revision, packing and group provenance")
         except (KeyError, TypeError, ValueError) as exc:
             check("tensor-payload-hash", False, str(exc))
     by_name = {n: st.get_slice(n) for n in out_names}
@@ -312,7 +315,7 @@ def verify_output(output_path: str) -> Dict[str, Any]:
             check("layer-metadata", False, f"{layer!r}: malformed entry")
             continue
         lfmt = conf.get("format")
-        if lfmt not in MIXED_FORMATS:
+        if lfmt not in LAYER_FORMATS:
             check("layer-format", False, f"{layer}: unknown format {lfmt!r}")
             continue
         fmt_counts[lfmt] = fmt_counts.get(lfmt, 0) + 1
@@ -331,11 +334,11 @@ def verify_output(output_path: str) -> Dict[str, Any]:
             problems.append(f"weight missing or not 2D ({wname})")
         else:
             n, kp = int(wshape[0]), int(wshape[1])
-            if lfmt == FORMAT_W6A8:
+            if lfmt in WIDTH_FORMATS:
                 try:
-                    n, k = w6a8_checkpoint_contract(st, layer, conf)
+                    n, k = width_checkpoint_contract(st, layer, conf)
                 except (PolicyError, KeyError, TypeError, ValueError, RuntimeError) as exc:
-                    k = kp * 4 // 3
+                    k = kp * 8 // WIDTH_FORMATS[lfmt].bits
                     problems.append(str(exc))
             elif lfmt == FORMAT_W4A8:
                 k = 2 * kp
@@ -389,7 +392,7 @@ def verify_output(output_path: str) -> Dict[str, Any]:
         if not isinstance(conf, dict):
             continue
         lfmt = conf.get("format")
-        if lfmt not in MIXED_FORMATS:
+        if lfmt not in LAYER_FORMATS:
             continue
         wname = f"{layer}.weight"
         wshape = shape_of(wname)
@@ -399,13 +402,14 @@ def verify_output(output_path: str) -> Dict[str, Any]:
         r0 = min(n, sample_rows)
         try:
             packed = by_name[wname][:r0]
-            if lfmt == FORMAT_W6A8:
-                out = reference_decode_w6a8(packed,
-                    by_name[f"{layer}.weight_s_rel"][:r0],
-                    by_name[f"{layer}.weight_s_channel"][:r0],
+            if lfmt in WIDTH_FORMATS:
+                spec = WIDTH_FORMATS[lfmt]
+                tensors = {suffix: by_name[wname + suffix][:r0]
+                           for suffix in format_scale_suffixes(lfmt)}
+                out = reference_decode_width(tensors, lfmt,
                     conf.get("group_size"), conf.get("convrot_groupsize"))
-                if not torch.equal(pack_w6(unpack_w6(packed)), packed):
-                    raise PolicyError("W6A8 packing roundtrip differs")
+                if not torch.equal(pack_codes(unpack_codes(packed, spec.bits), spec.bits), packed):
+                    raise PolicyError(f"{spec.label} packing roundtrip differs")
             elif lfmt == FORMAT_W4A8:
                 s_rel = by_name[f"{layer}.weight_s_rel"][:r0]
                 s_ch = by_name[f"{layer}.weight_s_channel"][:r0]

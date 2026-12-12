@@ -21,7 +21,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-FORMATS = ('int8', 'int8-convrot', 'w4a4', 'w4a8', 'w6a8', 'fp8-e4m3', 'fp8-e5m2', 'nvfp4', 'mxfp8', 'mixed')
+FORMATS = ('int8', 'int8-convrot', 'w4a4', 'w4a8', 'w6a8', 'w5a8', 'w3a8', 'fp8-e4m3', 'fp8-e5m2', 'nvfp4', 'mxfp8', 'mixed')
 
 
 def worker(args):
@@ -32,11 +32,11 @@ def worker(args):
     from safetensors.torch import save_file
     from native_quantizer import api
     from native_quantizer.metadata import read_quant_metadata
-    from native_quantizer.identity import FORMAT_INT8, FORMAT_W4A4, FORMAT_W4A8, FORMAT_W6A8
+    from native_quantizer.identity import FORMAT_INT8, FORMAT_W4A4, FORMAT_W4A8
     from native_quantizer.options import ConversionOptions
     from native_quantizer.validation.reference import (reference_decode_int8, reference_decode_w4a4,
-                                                       reference_decode_w4a8, reference_decode_w6a8, _reference_rotate)
-    from native_quantizer.formats import NATIVE_FORMATS
+                                                       reference_decode_w4a8, reference_decode_width, _reference_rotate)
+    from native_quantizer.formats import NATIVE_FORMATS, PLANNED_FORMATS, WIDTH_FORMATS
     from native_quantizer.runtime.kitchen import _native_kitchen
     torch.set_num_threads(2)
     if args.device == 'cuda' and not torch.cuda.is_available():
@@ -67,7 +67,7 @@ def worker(args):
                 max_memory=args.budget, validate=True, progress='off', log_level='error',
                 error_threshold=.5, global_error_gate=.5 if args.format == 'mixed' else None,
                 profile='size-first' if args.format == 'mixed' else 'auto',
-                calibration_source=calibration if args.optimizer == 'mse' or args.format in ('mixed', 'w4a8', 'w6a8') else None)
+                calibration_source=calibration if args.optimizer == 'mse' or args.format in PLANNED_FORMATS else None)
             if args.device == 'cuda':
                 torch.cuda.synchronize()
             start = time.perf_counter()
@@ -93,8 +93,8 @@ def worker(args):
             dq = reference_decode_w4a4(p[''], p['_scale'], conf['convrot_groupsize'])
         elif fmt == FORMAT_W4A8:
             dq = reference_decode_w4a8(p[''], p['_s_rel'], p['_s_channel'], p['_codebook'], conf['group_size'], conf['convrot_groupsize'])
-        elif fmt == FORMAT_W6A8:
-            dq = reference_decode_w6a8(p[''], p['_s_rel'], p['_s_channel'], conf['group_size'], conf['convrot_groupsize'])
+        elif fmt in WIDTH_FORMATS:
+            dq = reference_decode_width(p, fmt, conf['group_size'], conf['convrot_groupsize'])
         elif fmt.startswith('float8_'):
             dq = p[''].float() * p['_scale']
         else:

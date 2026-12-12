@@ -8,11 +8,12 @@ from typing import Dict
 from native_quantizer.codecs.int8 import dequantize_int8_tensorwise_weight, quantize_int8_tensorwise_weight
 from native_quantizer.codecs.w4a4 import dequantize_w4a4_weight, quantize_w4a4_weight
 from native_quantizer.codecs.w4a8 import dequantize_w4a8_weight, quantize_w4a8_weight
-from native_quantizer.codecs.w6a8 import dequantize_w6a8_weight, validate_w6_shape, validate_w6_tensors
+from native_quantizer.codecs.widths import dequantize_width_weight, validate_width_shape, validate_width_tensors
 from native_quantizer.codecs.rotation import rotate_int8_convrot_weight
 from native_quantizer.errors import PolicyError
-from native_quantizer.identity import FORMAT_INT8, FORMAT_W4A4, FORMAT_W4A8, FORMAT_W6A8
-from native_quantizer.runtime.kitchen import require_w6a8_api
+from native_quantizer.formats import WIDTH_FORMATS
+from native_quantizer.identity import FORMAT_INT8, FORMAT_W4A4, FORMAT_W4A8
+from native_quantizer.runtime.kitchen import require_width_api
 
 
 def quantize_weight_by_format(weight: torch.Tensor, fmt: str, group_size: int,
@@ -28,23 +29,26 @@ def quantize_weight_by_format(weight: torch.Tensor, fmt: str, group_size: int,
         rotate = lambda x: rotate_int8_convrot_weight(x, convrot_groupsize)
         q, scale = quantize_int8_tensorwise_weight(rotate(weight), optimization, activations, rotate)
         return {'': q, '_scale': scale}
-    if fmt == FORMAT_W6A8:
+    if fmt in WIDTH_FORMATS:
+        spec = WIDTH_FORMATS[fmt]
         if weight.ndim != 2 or weight.shape[0] <= 0:
-            raise PolicyError("W6A8 requires a nonempty 2D weight")
-        validate_w6_shape(int(weight.shape[1]), group_size, convrot_groupsize)
+            raise PolicyError(f"{spec.label} requires a nonempty 2D weight")
+        validate_width_shape(fmt, int(weight.shape[1]), group_size, convrot_groupsize)
         if not bool(torch.isfinite(weight.float()).all()):
             raise PolicyError("cannot quantize a weight containing NaN or Inf")
-        layout = require_w6a8_api()
+        layout = require_width_api(fmt)
+        table = torch.tensor(spec.codebook, device=weight.device) if spec.codebook else None
         packed, params = layout.quantize(weight.float(), group_size=group_size,
-            convrot_groupsize=convrot_groupsize, bits=6, symmetric=True,
-            scale_dtype=torch.float8_e4m3fn, codebook=False, scale_search=True)
+            convrot_groupsize=convrot_groupsize, bits=spec.bits, symmetric=True,
+            scale_dtype=torch.float8_e4m3fn, codebook=table is not None,
+            codebook_tensor=table, scale_search=True)
         out = layout.state_dict_tensors(packed, params)
         if optimization is not None and optimization.enabled:
             from native_quantizer.codecs.optimization import optimize_grouped
             rotate = lambda x: rotate_int8_convrot_weight(x, convrot_groupsize)
             out = optimize_grouped(rotate(weight.float()), out, fmt, group_size,
                                    optimization, activations, rotate)
-        validate_w6_tensors(out, group_size, convrot_groupsize, weight.shape)
+        validate_width_tensors(out, fmt, group_size, convrot_groupsize, weight.shape)
         return out
     if fmt == FORMAT_W4A8:
         packed, s_rel, s_ch, corr, cb = quantize_w4a8_weight(
@@ -75,10 +79,8 @@ def dequantize_weight_by_format(tensors: Dict[str, torch.Tensor], fmt: str,
     if fmt == 'int8-convrot':
         rotated = dequantize_int8_tensorwise_weight(tensors[''], tensors['_scale'], torch.float32)
         return rotate_int8_convrot_weight(rotated, convrot_groupsize).to(output_dtype)
-    if fmt == FORMAT_W6A8:
-        validate_w6_tensors(tensors, group_size, convrot_groupsize)
-        return dequantize_w6a8_weight(tensors[""], tensors["_s_rel"], tensors["_s_channel"],
-                                    group_size, convrot_groupsize).to(output_dtype)
+    if fmt in WIDTH_FORMATS:
+        return dequantize_width_weight(tensors, fmt, group_size, convrot_groupsize).to(output_dtype)
     if fmt == FORMAT_W4A8:
         return dequantize_w4a8_weight(
             tensors[""], tensors["_s_rel"], tensors["_s_channel"],

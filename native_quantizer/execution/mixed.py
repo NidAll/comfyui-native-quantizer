@@ -1,4 +1,4 @@
-"""Resumable execution of a planned W4A8/W6A8/mixed conversion."""
+"""Resumable execution of a planned grouped INT8 or mixed conversion."""
 
 from __future__ import annotations
 
@@ -438,8 +438,9 @@ class ConversionEngine:
             entries_by_name: Dict[str, Dict[str, Any]],
             max_mem: int, device: torch.device,
             compute_dtype: Optional[torch.dtype]) -> None:
-        """Chunked writer for the rowwise formats (INT8 / W4A4): rows are
-        independent, so each chunk quantizes exactly and scales stream out."""
+        """Chunked writer for the rowwise formats: rows are independent, so each
+        chunk quantizes exactly and scales stream out. A fixed codebook is the
+        same for every chunk and is written once."""
         if d.layer is None or self.writer is None:
             raise PolicyError("chunked rowwise write needs a layer and open writer")
         meta = self.info.by_name(d.name)
@@ -476,6 +477,8 @@ class ConversionEngine:
                         "the layer at original precision") from exc
                 raise
             for suffix in suffixes:
+                if suffix == "_codebook" and r0:
+                    continue
                 name = d.layer + output_suffixes[suffix]
                 data = tensor_to_bytes(part[suffix].cpu() if device.type != "cpu"
                                        else part[suffix])

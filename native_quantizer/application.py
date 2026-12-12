@@ -51,7 +51,7 @@ from native_quantizer.files import (
     sha256_file,
     sha256_safetensors_payload,
 )
-from native_quantizer.formats import FORMAT_TO_KITCHEN_LAYOUT, NATIVE_FORMATS
+from native_quantizer.formats import FORMAT_TO_KITCHEN_LAYOUT, NATIVE_FORMATS, PLANNED_FORMATS, WIDTH_FORMATS
 from native_quantizer.identity import (
     FORMAT_INT8,
     FORMAT_MIXED,
@@ -95,7 +95,7 @@ from native_quantizer.runtime.capabilities import (
 )
 from native_quantizer.runtime.costs import load_kernel_costs
 from native_quantizer.runtime.conversion import conversion_device
-from native_quantizer.runtime.kitchen import require_w6a8_api, w6a8_api_available
+from native_quantizer.runtime.kitchen import require_width_api, width_api_available
 from native_quantizer.sources.huggingface import download_hf_component
 from native_quantizer.utils import human_bytes, json_dumps, parse_size
 from native_quantizer.validation.validator import Validator, _refresh_validation_summary
@@ -186,12 +186,11 @@ def _check_runtime_compatibility(env: EnvironmentInfo,
     if env.has_comfy_kitchen:
         layout_attr = {
             FORMAT_W4A8: "comfy_kitchen_has_w4a8_layout",
-            FORMAT_W6A8: "comfy_kitchen_has_w6a8_api",
             FORMAT_W4A4: "comfy_kitchen_has_w4a4_layout",
             FORMAT_INT8: "comfy_kitchen_has_int8_layout",
         }
         missing = [f for f in required
-                   if not (w6a8_api_available() if f == FORMAT_W6A8 else getattr(env, layout_attr[f], False))]
+                   if not (width_api_available(f) if f in WIDTH_FORMATS else getattr(env, layout_attr[f], False))]
         if missing:
             raise RuntimeCompatibilityError(
                 "mixed checkpoint requires comfy-kitchen layouts "
@@ -206,13 +205,10 @@ def _check_runtime_compatibility(env: EnvironmentInfo,
             "per-format runtime-contract validators only")
 
 
-_PLANNED_FORMATS = {"w4a8": FORMAT_W4A8, "w6a8": FORMAT_W6A8, "mixed": FORMAT_MIXED}
-
-
 def _planned_format(name: str, argument_error: Callable[[str], None]) -> Optional[str]:
-    fmt = _PLANNED_FORMATS.get(name)
+    fmt = PLANNED_FORMATS.get(name)
     if fmt is None:
-        argument_error(f"--format must be w4a8, w6a8 or mixed, got {name!r}")
+        argument_error(f"--format must be one of {', '.join(PLANNED_FORMATS)}, got {name!r}")
     return fmt
 
 
@@ -473,10 +469,17 @@ def _validate_existing_output(run: _Conversion) -> int:
 
 def _resolve_planned_runtime(run: _Conversion, fmt: str) -> str:
     args, env = run.args, run.env
-    if fmt == FORMAT_W6A8 or args.enable_w6a8:
-        require_w6a8_api()
-        if env.has_comfy_quant_ops and FORMAT_W6A8 not in env.comfyui_quant_algos:
-            raise RuntimeCompatibilityError("W6A8 requires ComfyUI >= 0.38.0; installed quant_ops does not register w6a8_int8")
+    width = fmt if fmt in WIDTH_FORMATS else FORMAT_W6A8 if args.enable_w6a8 else None
+    if width is not None:
+        spec = WIDTH_FORMATS[width]
+        require_width_api(width)
+        if env.has_comfy_quant_ops and width not in env.comfyui_quant_algos:
+            raise RuntimeCompatibilityError(f"{spec.label} requires ComfyUI >= {spec.min_comfyui}; "
+                                            f"installed quant_ops does not register {width}")
+        if spec.experimental:
+            run.warnings.append(
+                f"{spec.label} is experimental: {spec.bits}-bit weights lose the most detail of all "
+                "formats; compare outputs before relying on it")
         if args.require_calibration and not args.calibration_source:
             raise CalibrationError("--require-calibration needs --calibration-source")
     # Auto detects the GPU (NVIDIA CUDA, AMD ROCm, or CPU) and picks the
@@ -609,8 +612,8 @@ def _plan_conversion(run: _Conversion, fmt: str, effective_runtime: str) -> _Pla
         if needs_sensitivity_prepass else None
     )
     calibration = _load_planning_calibration(run, decisions)
-    if fmt == FORMAT_W6A8:
-        _check_w6a8_planning(run, decisions, calibration, effective_runtime)
+    if fmt in WIDTH_FORMATS:
+        _check_width_planning(run, fmt, decisions, calibration, effective_runtime)
     sensitivity = None
     mixed_planner = None
     if fmt == FORMAT_MIXED:
@@ -639,19 +642,19 @@ def _load_planning_calibration(run: _Conversion, decisions: List[TensorDecision]
     return calibration
 
 
-def _check_w6a8_planning(run: _Conversion, decisions: List[TensorDecision],
-                         calibration: Any, effective_runtime: str) -> None:
+def _check_width_planning(run: _Conversion, fmt: str, decisions: List[TensorDecision],
+                          calibration: Any, effective_runtime: str) -> None:
     args = run.args
     if args.require_calibration:
         missing = [d.name for d in decisions if d.kind == DecisionKind.QUANTIZE
                    and (calibration is None or not any(key in calibration.layers for key in (d.name, d.layer)))]
         if missing:
-            raise CalibrationError("calibration missing for targeted W6A8 layers: " + ", ".join(missing[:5]))
+            raise CalibrationError(f"calibration missing for targeted {WIDTH_FORMATS[fmt].label} layers: " + ", ".join(missing[:5]))
     if args.require_runtime_certificate and not args.runtime_certificate:
         raise RuntimeCompatibilityError("--require-runtime-certificate needs --runtime-certificate")
     if args.runtime_certificate:
         _check_runtime_certificate(load_runtime_certificate(args.runtime_certificate),
-                                   runtime_capabilities_for(effective_runtime, run.env), [FORMAT_W6A8])
+                                   runtime_capabilities_for(effective_runtime, run.env), [fmt])
 
 
 def _plan_mixed(run: _Conversion, decisions: List[TensorDecision], calibration: Any,

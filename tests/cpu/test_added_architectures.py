@@ -56,13 +56,13 @@ class AddedArchitectureTests(unittest.TestCase):
             self.assertEqual(detection.classifier_info['layout'], 'fused' if fused else 'unfused')
             self.assertEqual(detection.classifier_info['mlp_hidden'], 6826)
             # Neither grouped packing nor ConvRot may silently change this K.
-            ok, _ = q.w6_weight_is_quantizable((2560, 6826), torch.bfloat16, 16, 256)
+            ok, _ = q.width_weight_is_quantizable(q.FORMAT_W6A8, (2560, 6826), torch.bfloat16, 16, 256)
             self.assertFalse(ok)
             info = q._ckpt(list(state.items()))
             from native_quantizer.planning.classification import classify_tensors
             from native_quantizer.planning.types import DecisionKind
             # Explicit native formats share the FORMAT_MIXED classification pass.
-            for fmt in (q.FORMAT_MIXED, q.FORMAT_W4A8, q.FORMAT_W6A8):
+            for fmt in (q.FORMAT_MIXED, q.FORMAT_W4A8, *q.WIDTH_FORMATS):
                 for includes in ([], [r'.*mlp_x.*']):
                     decisions = classify_tensors(info, detection, fmt, None, includes, [], [], None, None)
                     for decision in decisions:

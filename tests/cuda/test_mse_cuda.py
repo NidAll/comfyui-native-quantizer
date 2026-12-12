@@ -25,7 +25,7 @@ class MSECudaTests(unittest.TestCase):
             source, calibration = root / 'source.safetensors', root / 'calibration.npz'
             save_file({name: torch.randn(160, 1024, generator=g)}, str(source))
             np.savez(calibration, **{name: torch.randn(8, 1024, generator=g).numpy()})
-            for fmt in ('w4a8', 'w6a8', 'mixed'):
+            for fmt in ('w4a8', 'w6a8', 'w5a8', 'w3a8', 'mixed'):
                 with self.subTest(format=fmt):
                     output = root / (fmt + '.safetensors')
                     with contextlib.redirect_stdout(io.StringIO()):

@@ -6,13 +6,76 @@ from dataclasses import dataclass
 from typing import Optional, Tuple
 
 from native_quantizer.errors import PolicyError
-from native_quantizer.identity import FORMAT_INT8, FORMAT_W4A4, FORMAT_W4A8, FORMAT_W6A8
+from native_quantizer.identity import (
+    FORMAT_INT8,
+    FORMAT_MIXED,
+    FORMAT_W3A8,
+    FORMAT_W4A4,
+    FORMAT_W4A8,
+    FORMAT_W5A8,
+    FORMAT_W6A8,
+)
+
+
+@dataclass(frozen=True)
+class WidthFormat:
+    """One weight width of Kitchen's grouped INT8 layout, encoded by Kitchen itself."""
+    cli: str
+    bits: int
+    word: str
+    packing: str
+    weight_quantization: str
+    min_kitchen: str
+    kitchen_pr: int
+    min_comfyui: str
+    codebook: Tuple[float, ...] = ()
+    experimental: bool = False
+
+    @property
+    def label(self) -> str:
+        return self.cli.upper()
+
+    @property
+    def backend_note(self) -> str:
+        return f"comfy-kitchen >= {self.min_kitchen}" + (" (experimental)" if self.experimental else "")
+
+    @property
+    def codebook_rule(self) -> str:
+        return (f"requires a {len(self.codebook)}-entry codebook and forbids correction tensors"
+                if self.codebook else "forbids codebook and correction tensors")
+
+
+WIDTH_FORMATS = {
+    FORMAT_W6A8: WidthFormat(
+        'w6a8', 6, 'six', 'int6-nibble-high2-plane',
+        'uniform symmetric signed six-bit codes with FP8 grid scale search',
+        '0.2.36', 191, '0.38.0'),
+    FORMAT_W5A8: WidthFormat(
+        'w5a8', 5, 'five', 'int5-nibble-high1-plane',
+        'uniform symmetric signed five-bit codes with FP8 grid scale search',
+        '0.2.42', 303, '0.47.0'),
+    # Kitchen's frozen table. Using it for every layer keeps the result
+    # independent of the row chunks chosen for the memory budget.
+    FORMAT_W3A8: WidthFormat(
+        'w3a8', 3, 'three', 'int3-low2-high1-plane',
+        'per-group fixed 8-entry symmetric codebook',
+        '0.2.42', 303, '0.47.0',
+        codebook=(-0.923975, -0.594572, -0.336347, -0.109145,
+                  0.109145, 0.336347, 0.594572, 0.923975),
+        experimental=True),
+}
+
+
+PLANNED_FORMATS = {'w4a8': FORMAT_W4A8,
+                   **{spec.cli: fmt for fmt, spec in WIDTH_FORMATS.items()},
+                   'mixed': FORMAT_MIXED}
 
 
 def quantized_format_bytes(n: int, k: int, fmt: str, group_size: int = 16) -> int:
     """Exact serialized byte count of the per-layer format payloads."""
-    if fmt == FORMAT_W6A8:
-        return n * (3 * k // 4) + n * (k // group_size) + n * 4
+    if fmt in WIDTH_FORMATS:
+        spec = WIDTH_FORMATS[fmt]
+        return n * (spec.bits * k // 8) + n * (k // group_size) + n * 4 + 4 * len(spec.codebook)
     if fmt == FORMAT_W4A8:
         return n * (k // 2) + n * (k // 16) + n * 4 + 16 * 4
     if fmt == FORMAT_W4A4:
@@ -24,9 +87,9 @@ def quantized_format_bytes(n: int, k: int, fmt: str, group_size: int = 16) -> in
 
 def format_scale_suffixes(fmt: str) -> Tuple[str, ...]:
     """Output suffixes per format ('' = the packed weight slot)."""
-    if fmt == FORMAT_W6A8:
+    if fmt in WIDTH_FORMATS and not WIDTH_FORMATS[fmt].codebook:
         return ("", "_s_rel", "_s_channel")
-    if fmt == FORMAT_W4A8:
+    if fmt == FORMAT_W4A8 or fmt in WIDTH_FORMATS:
         return ("", "_s_rel", "_s_channel", "_codebook")
     if fmt in (FORMAT_W4A4, FORMAT_INT8, 'int8-convrot'):
         return ("", "_scale")
@@ -35,7 +98,7 @@ def format_scale_suffixes(fmt: str) -> Tuple[str, ...]:
 
 FORMAT_TO_KITCHEN_LAYOUT = {
     FORMAT_W4A8: "AsymW4A8Int8Layout",
-    FORMAT_W6A8: "AsymW4A8Int8Layout",
+    **dict.fromkeys(WIDTH_FORMATS, "AsymW4A8Int8Layout"),
     FORMAT_W4A4: "TensorCoreConvRotW4A4Layout",
     FORMAT_INT8: "TensorWiseINT8Layout",
 }
@@ -80,7 +143,8 @@ NATIVE_UNSUPPORTED_OPTIONS = (
 
 FORMAT_ALIASES = {'int8_convrot': 'int8-convrot', 'int4_convrot': 'int4-convrot',
                   'int8_tensorwise': 'int8', 'convrot_w4a4': 'w4a4',
-                  'asym_w4a8_int8': 'w4a8', 'w6a8_int8': 'w6a8', 'float8_e4m3fn': 'fp8-e4m3',
+                  'asym_w4a8_int8': 'w4a8', **{fmt: spec.cli for fmt, spec in WIDTH_FORMATS.items()},
+                  'float8_e4m3fn': 'fp8-e4m3',
                   'float8_e5m2': 'fp8-e5m2'}
 
 

@@ -16,9 +16,17 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from native_quantizer.errors import RuntimeCompatibilityError
 from native_quantizer.files import _load_json_object
-from native_quantizer.identity import FORMAT_INT8, FORMAT_W4A4, FORMAT_W4A8, FORMAT_W6A8, MIXED_FORMATS
+from native_quantizer.formats import WIDTH_FORMATS
+from native_quantizer.identity import (
+    FORMAT_INT8,
+    FORMAT_W4A4,
+    FORMAT_W4A8,
+    GROUPED_KERNEL_MIN_SM,
+    GROUPED_TURING_MIN_KITCHEN,
+    LAYER_FORMATS,
+)
 from native_quantizer.logging import log
-from native_quantizer.runtime.kitchen import w6a8_api_available
+from native_quantizer.runtime.kitchen import kitchen_at_least, width_api_available
 
 
 @dataclass
@@ -38,6 +46,8 @@ class EnvironmentInfo:
     has_comfy_kitchen: bool = False
     comfy_kitchen_has_w4a8_layout: bool = False
     comfy_kitchen_has_w6a8_api: bool = False
+    comfy_kitchen_has_w5a8_api: bool = False
+    comfy_kitchen_has_w3a8_api: bool = False
     comfy_kitchen_has_w4a4_layout: bool = False
     comfy_kitchen_has_int8_layout: bool = False
     comfy_kitchen_rev: Optional[str] = None
@@ -86,7 +96,7 @@ def load_runtime_certificate(path: str) -> RuntimeCertificate:
     if not isinstance(formats, dict):
         raise RuntimeCompatibilityError(
             "runtime certificate has no formats object")
-    known = set(MIXED_FORMATS)
+    known = set(LAYER_FORMATS)
     unknown = set(formats) - known
     if unknown:
         raise RuntimeCompatibilityError(
@@ -210,13 +220,14 @@ def inspect_environment() -> EnvironmentInfo:
             info.has_comfy_quant_ops = True
             # Only report formats proven present in the static source.  This is
             # not a runtime import or a claim that the whole installation works.
-            for fmt in MIXED_FORMATS:
+            for fmt in LAYER_FORMATS:
                 if fmt in source:
                     info.comfyui_quant_algos.append(fmt)
             break
     except Exception as e:
         log().debug("ComfyUI static compatibility probe failed: %s", e)
-    info.comfy_kitchen_has_w6a8_api = w6a8_api_available()
+    for fmt, spec in WIDTH_FORMATS.items():
+        setattr(info, f"comfy_kitchen_has_{spec.cli}_api", width_api_available(fmt))
     return info
 
 
@@ -259,6 +270,10 @@ class FormatRuntimeCapability:
         return "supported; acceleration unknown"
 
 
+_UNPROBED_WIDTH = FormatRuntimeCapability(
+    None, None, None, False, "unverified", "API/consumer capability not probed")
+
+
 @dataclass(frozen=True)
 class RuntimeCapabilities:
     """What the target runtime can actually execute, per format, plus the
@@ -273,10 +288,12 @@ class RuntimeCapabilities:
     torch_cuda: Optional[str] = None
     torch_hip: Optional[str] = None
     runtime_certified: bool = False
-    w6a8: FormatRuntimeCapability = field(default_factory=lambda: FormatRuntimeCapability(
-        None, None, None, False, "unverified", "W6A8 API/consumer capability not probed"))
+    w6a8: FormatRuntimeCapability = _UNPROBED_WIDTH
+    w5a8: FormatRuntimeCapability = _UNPROBED_WIDTH
+    w3a8: FormatRuntimeCapability = _UNPROBED_WIDTH
 
-    _ATTR = {FORMAT_W4A4: "w4a4", FORMAT_W4A8: "w4a8", FORMAT_INT8: "int8", FORMAT_W6A8: "w6a8"}
+    _ATTR = {FORMAT_W4A4: "w4a4", FORMAT_W4A8: "w4a8", FORMAT_INT8: "int8",
+             **{fmt: spec.cli for fmt, spec in WIDTH_FORMATS.items()}}
 
     def capability(self, fmt: str) -> FormatRuntimeCapability:
         return getattr(self, self._ATTR[fmt])
@@ -412,10 +429,11 @@ def _legacy_runtime_capabilities_for(
                 gpu_name=gpu_name, cuda_capability=cuda_cap,
                 rocm_arch=rocm_arch, torch_cuda=torch_cuda, torch_hip=torch_hip)
         accelerated = cuda_cap >= (7, 5) if cuda_cap is not None else None
+        grouped = _grouped_cuda_accelerated(cuda_cap)
         return RuntimeCapabilities(
             target="nvidia",
             w4a4=_fmt(True, True, accelerated, "cuda"),
-            w4a8=_fmt(True, True, accelerated, "cuda"),
+            w4a8=_fmt(True, True, grouped, "cuda"),
             int8=_fmt(True, True, accelerated, "cuda"),
             gpu_name=gpu_name, cuda_capability=cuda_cap,
             rocm_arch=rocm_arch, torch_cuda=torch_cuda, torch_hip=torch_hip)
@@ -460,24 +478,37 @@ def _legacy_runtime_capabilities_for(
         rocm_arch=rocm_arch, torch_cuda=torch_cuda, torch_hip=torch_hip)
 
 
+def _grouped_cuda_accelerated(capability: Optional[Tuple[int, int]]) -> Optional[bool]:
+    """Fused CUDA kernels of the grouped 3 to 6-bit formats. Turing needs the
+    installed Kitchen to be recent enough; SM 8.0 and later always have them."""
+    if capability is None:
+        return None
+    return capability >= (8, 0) or (capability >= GROUPED_KERNEL_MIN_SM
+                                    and kitchen_at_least(GROUPED_TURING_MIN_KITCHEN))
+
+
 def runtime_capabilities_for(backend, env=None):
     caps = _legacy_runtime_capabilities_for(backend, env)
-    api = w6a8_api_available()
-    consumer = env is None or not env.has_comfy_quant_ops or FORMAT_W6A8 in env.comfyui_quant_algos
-    available = api and consumer
+    return dataclasses.replace(caps, **{spec.cli: _width_capability(fmt, backend, env)
+                                        for fmt, spec in WIDTH_FORMATS.items()})
+
+
+def _width_capability(fmt, backend, env) -> FormatRuntimeCapability:
+    spec = WIDTH_FORMATS[fmt]
+    consumer = env is None or not env.has_comfy_quant_ops or fmt in env.comfyui_quant_algos
+    available = width_api_available(fmt) and consumer
     if backend == "cpu":
         accelerated = False
     elif env is None or env.cuda_device is None:
         accelerated = None
     elif backend == "nvidia":
-        accelerated = env.cuda_capability >= (8, 0) if env.cuda_capability else None
+        accelerated = _grouped_cuda_accelerated(env.cuda_capability)
     else:
         accelerated = rocm_matrix_core_supported(env.rocm_arch)
     known = available if backend == "cpu" or env is not None and env.cuda_device is not None else (None if available else False)
-    cap = FormatRuntimeCapability(known, known, accelerated if available else False,
+    return FormatRuntimeCapability(known, known, accelerated if available else False,
         False, "eager" if backend == "cpu" else "cuda" if backend == "nvidia" else "triton/hip",
-        "" if available else "requires Kitchen >= 0.2.36 six-bit API and a W6A8 consumer")
-    return dataclasses.replace(caps, w6a8=cap)
+        "" if available else f"requires Kitchen >= {spec.min_kitchen} {spec.word}-bit API and a {spec.label} consumer")
 
 
 def native_gpu_warning(fmt: str, target_runtime: str,

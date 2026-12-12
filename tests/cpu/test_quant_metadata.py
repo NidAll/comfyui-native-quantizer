@@ -46,7 +46,7 @@ class QuantMetadataTests(unittest.TestCase):
     def test_prefixes_and_formats_load_without_duplicate_metadata(self):
         self.ops, self.utils = load_comfy_cpu()
         for prefix in ('model.diffusion_model.', 'model.model.', 'net.', 'model.'):
-            for fmt in ('w6a8', 'w4a8', 'mixed', 'int8', 'w4a4', 'fp8-e4m3'):
+            for fmt in ('w6a8', 'w5a8', 'w3a8', 'w4a8', 'mixed', 'int8', 'w4a4', 'fp8-e4m3'):
                 with self.subTest(prefix=prefix, format=fmt):
                     extra = ('--profile', 'balanced', '--enable-w6a8') if fmt == 'mixed' else ()
                     source, output, weights, state, metadata = self.convert(prefix, fmt, *extra)

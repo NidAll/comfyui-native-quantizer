@@ -34,6 +34,7 @@ from native_quantizer.identity import (
     FORMAT_W4A4,
     FORMAT_W4A8,
     FORMAT_W6A8,
+    GROUPED_INT8_FORMATS,
     MIXED_FORMATS,
     W4A4_QUANT_GROUP_SIZE,
     W4A8_ALS_ITERS,
@@ -322,7 +323,7 @@ class MixedPlanner:
         act_qs = act_scales = None
         if activations is not None:
             x = activations.float()
-            if fmt in (FORMAT_W4A4, FORMAT_W4A8, FORMAT_W6A8, 'int8-convrot'):
+            if fmt in (FORMAT_W4A4, *GROUPED_INT8_FORMATS, 'int8-convrot'):
                 h = build_hadamard(cgs, device=x.device, dtype=torch.float32)
                 x_rot = rotate_activation(x, h, cgs)
             else:

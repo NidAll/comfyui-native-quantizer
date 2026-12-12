@@ -19,13 +19,12 @@ from native_quantizer.codecs.w4a8 import (
 )
 from native_quantizer.dtypes import FP8_DTYPES
 from native_quantizer.errors import InputError, PolicyError, UsageError
-from native_quantizer.formats import format_scale_suffixes
+from native_quantizer.formats import WIDTH_FORMATS, format_scale_suffixes
 from native_quantizer.identity import (
     CODEBOOK_DECISION_SAMPLE_COUNT,
     CODEBOOK_MODES,
     CODEBOOK_SAMPLE_COUNT,
     FORMAT_W4A8,
-    FORMAT_W6A8,
     W4A8_ALS_ITERS,
 )
 from native_quantizer.logging import log
@@ -35,7 +34,7 @@ from native_quantizer.utils import human_bytes
 QUANT_WORK_BYTES_PER_ELEMENT = 48
 
 
-W6A8_WORK_BYTES_PER_ELEMENT = 160
+WIDTH_WORK_BYTES_PER_ELEMENT = 160
 
 
 MIN_CHUNK_MEMORY = 32 * 1024 * 1024
@@ -44,7 +43,7 @@ MIN_CHUNK_MEMORY = 32 * 1024 * 1024
 def _work_element_bytes(fmt, optimization=None):
     if optimization is not None and optimization.enabled:
         return 256
-    return W6A8_WORK_BYTES_PER_ELEMENT if fmt == FORMAT_W6A8 else QUANT_WORK_BYTES_PER_ELEMENT
+    return WIDTH_WORK_BYTES_PER_ELEMENT if fmt in WIDTH_FORMATS else QUANT_WORK_BYTES_PER_ELEMENT
 
 
 def _quant_work_bytes(meta: TensorMeta, fmt: str = FORMAT_W4A8, optimization=None) -> int:
@@ -265,7 +264,7 @@ def quantize_tensor_bounded(reader: CheckpointReader, name: str, fmt: str,
                name, human_bytes(full_bytes), human_bytes(max_mem))
     chunk_rows = _chunk_rows_for_budget(k, n, max_mem, fmt, optimization)
     if fmt != FORMAT_W4A8:
-        # rowwise formats chunk exactly: no codebook, no cross-row state
+        # rowwise formats chunk exactly: no fitted codebook, no cross-row state
         parts: Dict[str, List[torch.Tensor]] = {
             s: [] for s in format_scale_suffixes(fmt)}
         for r0 in range(0, n, chunk_rows):
@@ -290,7 +289,8 @@ def quantize_tensor_bounded(reader: CheckpointReader, name: str, fmt: str,
                 t = part[s]
                 parts[s].append(t.cpu() if device.type != "cpu" else t)
             del chunk, part
-        return {s: torch.cat(v, dim=0).contiguous() for s, v in parts.items()}
+        return {s: v[0] if s == "_codebook" else torch.cat(v, dim=0).contiguous()
+                for s, v in parts.items()}
     sample_size = _codebook_sample_size(n * k)
     codebook = codebook if codebook is not None else _gather_codebook_samples(reader, name, k, group_size,
                                         convrot_groupsize, sample_size, chunk_rows,

@@ -66,7 +66,7 @@ def main() -> int:
                                  'tests/support.py', 'tests/cpu/test_added_architectures.py', 'docs/models/iris.md',
                                  'tests/__init__.py', 'tests/cpu/__init__.py', 'tests/cuda/__init__.py',
                                  'tests/cpu/test_mse_optimization.py', 'tests/cuda/test_mse_cuda.py',
-                                 'tests/cuda/test_w6a8_cuda.py'):
+                                 'tests/cuda/test_widths_cuda.py'):
                     assert required in files, required
         print(f'{path.name}: archive contract passed ({len(files)} files)')
         checksums.append(f'{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}')
