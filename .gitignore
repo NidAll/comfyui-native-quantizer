@@ -28,11 +28,8 @@ README_quantizer_legacy.md
 .idea/
 .vscode/
 
-# Local workspace instructions contain private checkout paths
-AGENTS.md
+# Private settings for one checkout; AGENTS.md is the public guide
+AGENTS.local.md
 
 # Local promo/video drafts
 brag-output-*/
-
-# Local agent skills (kept outside the published repository)
-skills/

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add a guide to choosing a format by GPU, a public `AGENTS.md`, and two agent skills:
+  `comfyquant` for converting models and `comfyui-quantizer-architecture` for adding families.
 - Add the `direct3d_v3` family for Direct3D-V3 (512, 1024 and 1536). INT8 ConvRot
   selects the same 207 linears as the official Comfy-Org files; other formats keep
   block modulation at source precision. These files were previously taken for

@@ -48,6 +48,19 @@ shapes and protected tensors keep their source precision. Review the dry-run and
 report for actual coverage; a format name does not guarantee native acceleration
 on every consumer, shape or backend.
 
+Not sure which format suits your GPU? See [choosing a format](docs/choosing-a-format.md).
+
+## Agent skills
+
+Coding agents can guide you through format choice, conversion and checks:
+
+```sh
+npx skills add NidAll/comfyui-native-quantizer --skill comfyquant
+```
+
+Contributors adding a model family can install `comfyui-quantizer-architecture` the
+same way. Agents working on this repository should start with `AGENTS.md`.
+
 ## MSE optimization
 
 Enable `--optimizer mse` for eligible quantized weights in any registered
@@ -165,6 +178,7 @@ tests/            Regression suites (cpu/, cuda/) and shared support
 scripts/          Checks, installed smoke, benchmarks and Linux setup
 docs/             Usage, numerical contracts, support and release guides
 docs/models/      Architecture-specific conversion guides
+skills/           Agent skills for converting models and adding architectures
 .github/          CI and contribution templates
 ```
 
@@ -175,6 +189,7 @@ implementation lives in `native_quantizer/`; dependencies are declared in
 
 ## Documentation and development
 
+- [Choosing a format for your GPU](docs/choosing-a-format.md)
 - [Installation and configuration](docs/linux-cli.md)
 - [MSE objectives and benchmarks](docs/mse-optimization.md)
 - [Mixed precision, calibration and runtime costs](docs/kitchen-pipeline.md)

@@ -46,5 +46,10 @@ Read from headers on 2026-12-12 at revision `8ee89693`, for all three
 resolutions, against ComfyUI `35415aed`. Synthetic tests build the installed
 ComfyUI model, check the full 17-block selection, convert a small model to INT8
 ConvRot and W4A8, load it strictly and compare conditional and unconditional
-forwards with the unquantized model. No real checkpoint was converted; mesh
-quality, speed and memory use are not established.
+forwards with the unquantized model.
+
+The real 512 checkpoint was also converted to INT8 ConvRot: 2.49 GB became 1.35 GB
+and all 207 layers loaded. In ComfyUI's sampler, one test mesh refined without an
+image stayed within 0.2% (SDF relative L2) of the FP16 model, closer than the same
+FP16 weights run in BF16. Image-guided results, other meshes, the 1024 and 1536
+models and lower-bit formats are not established.
