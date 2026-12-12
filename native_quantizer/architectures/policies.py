@@ -47,9 +47,16 @@ class FamilyPolicy:
     # Write per-layer ``.comfy_quant`` tensors (an official ComfyUI transport)
     # even without a model./net. prefix, for loaders that read only those.
     inline_layer_config: bool = False
+    # Linears the official files quantize at INT8 but keep at higher precision in
+    # lower-bit releases. They win over keep/exclude, for INT8 output only.
+    quantize_int8_only: Tuple[str, ...] = ()
 
     def quantize_re(self) -> re.Pattern:
         return (flatten_regex(self.quantize) if self.quantize
+                else re.compile(r"(?!x)x"))
+
+    def quantize_int8_only_re(self) -> re.Pattern:
+        return (flatten_regex(self.quantize_int8_only) if self.quantize_int8_only
                 else re.compile(r"(?!x)x"))
 
     def keep_re(self) -> re.Pattern:
@@ -62,6 +69,9 @@ class FamilyPolicy:
 
     def to_dict(self) -> Dict[str, Any]:
         d = dataclasses.asdict(self)
+        if not self.quantize_int8_only:
+            # Policies are part of the resume identity; families without the rule keep theirs.
+            del d["quantize_int8_only"]
         return d
 
 
@@ -482,6 +492,29 @@ _register(FamilyPolicy(
         "ComfyUI ACE-Step 1.5 Base/Turbo/XL layout, including decoder "
         "self-attention, cross-attention, gated MLPs, and lyric/timbre encoders."
     ),
+))
+
+
+_register(FamilyPolicy(
+    family="ace_music_flash",
+    comfyui_classes=("AceMusicFlash",),
+    detect_primary=("embeddings.hk_music_token_pair_proj.weight",
+                    "layers.23.refiner_key"),
+    quantize=(
+        r"^layers\.\d+\.self_attn\.(q_proj|k_proj|v_proj|o_proj)\.weight$",
+        r"^layers\.\d+\.linear_attn\.(in_proj_qkv|in_proj_z|out_proj)\.weight$",
+        r"^layers\.\d+\.mlp\.(gate_proj|up_proj|down_proj)\.weight$",
+    ),
+    keep=(r"^(embeddings|target_proj|src_proj|prompt_proj|lyric_proj|proj_in|proj_out|"
+          r"flow_head|t_embed|vocal_ref_encoder|final_norm)(\.|$)",
+          r"^layers\.\d+\.linear_attn\.(in_proj_a|in_proj_b|conv1d|A_log|dt_bias|norm)(\.|$)",
+          r"^layers\.\d+\.refiner_(key|value|scale)$"),
+    exclude=UNIVERSAL_EXCLUDE,
+    runtime_status="experimental",
+    notes="ACE Music V1 Flash Qwen3.5-hybrid DiT. Follows the official Comfy-Org "
+          "INT8 ConvRot file: attention, linear-attention and MLP linears; recurrent "
+          "controls, refiner banks, embeddings and boundary projections stay at source "
+          "precision. --components all adds the bundled LM, lyrics and prompt encoders.",
 ))
 
 
@@ -983,6 +1016,33 @@ _register(FamilyPolicy(
 
 
 _register(FamilyPolicy(
+    family="direct3d_v3",
+    comfyui_classes=("Direct3DV3",),
+    detect_primary=("decoder.res_blocks.0.compact_proj.weight", "decoder.input_proj.weight"),
+    detect_hints=("x_embedder.weight", "blocks.0.attn2.to_k.weight"),
+    quantize=(
+        r"^blocks\.\d+\.attn[12]\.(to_q|to_k|to_v|out_proj)\.weight$",
+        r"^blocks\.\d+\.mlp\.(fc1|fc2)\.weight$",
+        r"^blocks\.\d+\.skip_linear\.weight$",
+        r"^decoder\.res_blocks\.\d+\.attn1\.(to_q|to_k|to_v|out_proj)\.weight$",
+        r"^decoder\.res_blocks\.\d+\.(compact_proj|compact_unproj)\.weight$",
+    ),
+    quantize_int8_only=(r"^blocks\.\d+\.adaLN_modulation\.1\.weight$",),
+    keep=(r"^(x_embedder|t_embedder)\.",
+          r"^blocks\.\d+\.adaLN_modulation\.",
+          r"^decoder\.(input_proj|final_layer)\.",
+          r"^decoder\.res_blocks\.\d+\.(adaLN_modulation|mlp)\."),
+    # UNIVERSAL_EXCLUDE would drop the whole "decoder." subtree.
+    exclude=(),
+    runtime_status="experimental",
+    notes="Direct3D-V3 sparse SDF transformer (512, 1024 and 1536 share one layout). INT8 "
+          "follows the official Comfy-Org ConvRot files, including block modulation; other "
+          "formats keep modulation at source precision. Per-voxel decoder modulation and MLPs "
+          "always stay at source precision.",
+))
+
+
+_register(FamilyPolicy(
     family="triposplat",
     comfyui_classes=("TripoSplat",),
     detect_primary=("cam_out_layer.weight",),
@@ -1174,17 +1234,22 @@ _register(FamilyPolicy(
 
 _register(FamilyPolicy(
     family="ideogram4",
-    comfyui_classes=("Ideogram4",),
+    comfyui_classes=("Ideogram4", "Ideogram46"),
     detect_primary=("embed_image_indicator.weight",),
     detect_hints=("input_proj.weight", "layers.0.attention.qkv.weight"),
     quantize=(
         r"layers\.\d+\.attention\.(qkv|o)\.weight$",
         r"layers\.\d+\.feed_forward\.(w1|w2|w3)\.weight$",
     ),
+    quantize_int8_only=(r"^layers\.\d+\.adaln_modulation\.weight$",),
     keep=(r"(^|\.)(input_proj|embed_image_indicator|adaln_proj|adaln_modulation|"
-          r"llm_cond_proj|time_embed|pos_embed|final_layer)\.",),
+          r"llm_cond_proj|t_embedding|ref_latent_proj|reference_latent_indicator|"
+          r"final_layer)\.",),
     exclude=UNIVERSAL_EXCLUDE,
     runtime_status="experimental",
+    notes="Ideogram 4 and 4.6 DiT. INT8 follows the official ConvRot files, which also "
+          "quantize block modulation; the official 4-bit file keeps modulation at 8 bits, "
+          "so every other format leaves it at source precision.",
 ))
 
 
@@ -1423,7 +1488,7 @@ TEXT_LLM_QUANTIZE = (
     r"?layers\.\d+\.self_attn\.(q_proj|k_proj|v_proj|o_proj|out_proj)\.weight$",
     r"(^|\.)(model(\.language_model)?|language_model\.model|transformer)?\."
     r"?layers\.\d+\.linear_attn\."
-    r"(in_proj_qkv|in_proj_z|in_proj_b|in_proj_a|out_proj)\.weight$",
+    r"(in_proj_qkv|in_proj_z|out_proj)\.weight$",
     r"(^|\.)(model(\.language_model)?|language_model\.model|transformer)?\."
     r"?layers\.\d+\.mlp\."
     r"(gate_proj|up_proj|down_proj|fc1|fc2|w1|w2|w3)\.weight$",

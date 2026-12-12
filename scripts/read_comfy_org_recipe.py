@@ -9,17 +9,30 @@ from pathlib import Path
 import re
 import struct
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from native_quantizer.architectures.reference import recipe_from_header
+from native_quantizer.architectures.reference import OFFICIAL_REFERENCE_REPO, recipe_from_header
 
 
-def read_range(url, start, end, label):
+def hub_token():
+    """The user's own Hugging Face login, needed only for gated references."""
+    try:
+        from huggingface_hub import get_token
+    except ImportError:
+        return None
+    return get_token()
+
+
+def read_range(url, start, end, label, token=None):
     url += '?' + urllib.parse.urlencode({'download': 'true', 'recipe_range': label})
     request = urllib.request.Request(url, headers={
         'Range': f'bytes={start}-{end}', 'Accept-Encoding': 'identity'})
+    if token:
+        # Unredirected: the Hub must not forward the login to its storage host.
+        request.add_unredirected_header('Authorization', f'Bearer {token}')
     with urllib.request.urlopen(request, timeout=45) as response:
         expected = f'bytes {start}-{end}/'
         if response.status != 206 or not response.headers.get('Content-Range', '').startswith(expected):
@@ -72,8 +85,8 @@ def read_quant_configs(header, data_start, read):
 
 
 def extract(repo, filename, revision='main'):
-    if not re.fullmatch(r'Comfy-Org/[A-Za-z0-9._-]+', repo):
-        raise ValueError('expected a Comfy-Org model repository')
+    if not OFFICIAL_REFERENCE_REPO.fullmatch(repo):
+        raise ValueError('expected a Comfy-Org or supported first-party ComfyUI repository')
     if (not filename.endswith('.safetensors') or filename.startswith('/')
             or '..' in filename.split('/') or '\\' in filename):
         raise ValueError('expected a repository-relative safetensors filename')
@@ -89,8 +102,15 @@ def extract(repo, filename, revision='main'):
     if filename not in {f['rfilename'] for f in metadata['siblings']}:
         raise ValueError('reference artifact is absent from the pinned repository')
     url = f'https://huggingface.co/{repo}/resolve/{revision}/' + urllib.parse.quote(filename, safe='/')
-    read = lambda start, end, label: read_range(url, start, end, label)
-    length = struct.unpack('<Q', read(0, 7, 'size'))[0]
+    token = hub_token() if metadata.get('gated') else None
+    read = lambda start, end, label: read_range(url, start, end, label, token)
+    try:
+        length = struct.unpack('<Q', read(0, 7, 'size'))[0]
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403) and metadata.get('gated'):
+            raise ValueError(f'{repo} is gated: accept its licence on Hugging Face, '
+                             'then log in with `hf auth login`') from exc
+        raise
     if not 2 <= length <= 16 * 1024 * 1024:
         raise ValueError('safetensors header size exceeds the metadata limit')
     header = json.loads(read(8, 7 + length, 'header'))

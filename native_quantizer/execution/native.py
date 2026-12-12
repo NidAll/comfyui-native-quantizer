@@ -183,7 +183,8 @@ def _select_native_layers(info: CheckpointInfo, detection: DetectionResult, args
     decisions = classify_tensors(info, detection, FORMAT_MIXED, None, args.include,
                                  args.exclude, args.keep_precision, None, getattr(args, "min_numel_override", None),
                                  components=args.components,
-                                 quantize_text_embeddings=args.quantize_text_embeddings)
+                                 quantize_text_embeddings=args.quantize_text_embeddings,
+                                 native_algorithm=spec.algorithm)
     reference = None
     reference_identity = None
     if getattr(args, 'reference_recipe', None):

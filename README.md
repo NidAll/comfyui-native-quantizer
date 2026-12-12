@@ -182,7 +182,9 @@ implementation lives in `native_quantizer/`; dependencies are declared in
   [Ming-Image](docs/models/ming-image.md), [Qwen-Image 2.1](docs/models/qwen-image-2.1.md),
   [MiniCPM-V 4.7 1B](docs/models/minicpm-v47.md), [LFM3-VL-2B](docs/models/lfm3-vl-2b.md),
   [Kandinsky-ImageSR-2.0](docs/models/kandinsky-imagesr2.md), [PAN 2](docs/models/pan2.md),
-  [SAM 3](docs/models/sam3.md), [Depth Anything 3](docs/models/depth-anything3.md)
+  [SAM 3](docs/models/sam3.md), [Depth Anything 3](docs/models/depth-anything3.md),
+  [Ideogram 4 and 4.6](docs/models/ideogram4.md), [ACE Music V1 Flash](docs/models/ace-music-flash.md),
+  [Direct3D-V3](docs/models/direct3d-v3.md)
 - Node-pack families: [Jeveration](docs/models/jeveration.md), [LLaDA-Image](docs/models/llada-image.md),
   [Unlimited-SVG](docs/models/unlimited-svg.md), [Audio8](docs/models/audio8.md);
   detection only: [Zonos3](docs/models/zonos3.md), [Qwen3-TTS](docs/models/qwen3-tts.md)

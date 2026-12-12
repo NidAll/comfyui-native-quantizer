@@ -181,6 +181,22 @@ def headers():
         'visual_transformer_blocks.0.self_attention.to_qkv.weight': (768, 256),
         'visual_transformer_blocks.0.feed_forward.in_layer.weight': (512, 256),
     }
+    # From comfy/ldm/ace/music_flash.py: Qwen3.5 hybrid blocks, refiner banks from layer 18.
+    cases['ace_music_flash'] = {
+        'embeddings.hk_music_token_pair_proj.weight': (256, 512),
+        'layers.0.linear_attn.in_proj_qkv.weight': (768, 256),
+        'layers.3.self_attn.q_proj.weight': (512, 256),
+        'layers.23.refiner_key': (16, 256),
+        'proj_in.weight': (256, 1024), 'flow_head.weight': (128, 256),
+    }
+    # From the official Comfy-Org/Direct3D-v3 headers; the t_embedder and k_norm
+    # names are also the complete Hunyuan3D 2.1 signature.
+    cases['direct3d_v3'] = {
+        'x_embedder.weight': (1536, 512), 't_embedder.mlp.2.weight': (1536, 6144),
+        'blocks.0.attn1.to_q.weight': (1536, 1536), 'blocks.0.attn1.k_norm.weight': (96,),
+        'blocks.0.attn2.to_k.weight': (1536, 5120), 'blocks.0.adaLN_modulation.1.weight': (9216, 1536),
+        'decoder.input_proj.weight': (8, 1), 'decoder.res_blocks.0.compact_proj.weight': (1536, 4096),
+    }
     # From comfy/ldm/pan2: Conv3d patch embedder, joint blocks, context refiner.
     cases['pan2'] = {
         'x_embedder.weight': (256, 97, 1, 2, 2),

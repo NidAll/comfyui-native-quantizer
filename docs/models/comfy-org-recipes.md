@@ -25,7 +25,10 @@ comfyquant original-native-repack.safetensors --no-config \
 The extractor resolves and records an immutable repository revision. Supply
 `--revision COMMIT` to repeat a particular snapshot. It reads only repository
 metadata, the safetensors header, and bounded JSON metadata tensors; it does not
-download weights. Unhonored HTTP ranges are refused before reading the response
+download weights. Besides Comfy-Org it accepts the first-party
+`ideogram-ai/Ideogram-4.6-dev-Comfy` repack, which Comfy-Org does not mirror. That
+repository is gated, so the extractor uses your own `hf auth login`; the login is
+sent to huggingface.co only, not to its storage host. Unhonored HTTP ranges are refused before reading the response
 body. Existing recipe files are preserved.
 
 Conversion reads the local JSON and makes no reference-network requests.
@@ -53,9 +56,12 @@ fails. The output records the reference identity, recipe digest and layer settin
 | `fibo2` | Native repacked Dev/Edit Turbo; main and noise-refiner attention/FFN, injection cross-attention, Perceiver attention/FFN. Fused `w13` or split `w1/w3` accepted. Official artifacts select 215 linears. |
 | `ming_image` | Recognizes and selects native fused `attention.qkv/out` as well as split attention. Existing Design/Design-Layer workflow distinction remains. |
 | Qwen encoders | Recognizes nested `language_model` decoder layouts, including Qwen3.5 hybrid linear attention. Generic policies remain conservative; exact reference recipes can select the official wider tensor set. |
+| `ideogram4` (4 and 4.6) | Fused QKV, output and `w1/w2/w3`; INT8 output adds block modulation as the official files do. Official artifacts select 204 linears. See [Ideogram 4](ideogram4.md). |
+| `ace_music_flash` | Qwen3.5-hybrid DiT plus, with `--components all`, the bundled LM and two text encoders. The official artifact selects 600 linears. See [ACE Music V1 Flash](ace-music-flash.md). |
+| `direct3d_v3` | Block attention, MLP and skip linears plus the decoder's token-level attention and compact projections; INT8 output adds block modulation. Official artifacts select 207 linears. See [Direct3D-V3](direct3d-v3.md). |
 | `trellis2` / Pixal3D | Selects nested `mlp.mlp` and `cross_attn.cross_attn_block` native linears. Generic policies preserve projection heads; an exact reference can reproduce their official selection. |
 
-The installed and reviewed upstream diffusion registry each contain 108 classes.
+The diffusion registry of the reviewed ComfyUI (`35415aed`) contains 114 classes.
 All have a policy entry; RT-DETR, DepthAnything3, SAM3 and SAM31 remain explicitly
 unsupported. Registry coverage is separate from actual tensor selection and runtime
 acceptance.

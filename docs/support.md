@@ -43,6 +43,8 @@ serialization and block-loading evidence does not establish generation quality.
 | Iris | Tiny complete native forward and aligned projection dispatch | Full-checkpoint quality, workload memory and adapter behavior |
 | Kandinsky 6/SR | Native namespaces, dimensions and protected-tensor conversion fixtures | Complete extension forwards and audio/video/SR quality |
 | PAN 2, SAM 3/3.1, Depth Anything 3 | ComfyUI meta-device models and existing headers route to the intended block linears | Real-checkpoint conversion, loading and output quality |
+| Ideogram 4/4.6, ACE Music V1 Flash | Selection equal to the official INT8 headers; small synthetic models or blocks loaded strictly and run through ComfyUI's own classes | Real-checkpoint conversion, image/audio quality and speed |
+| Direct3D-V3 | Selection equal to the official INT8 headers; a small synthetic model loaded strictly and run through ComfyUI's own class | Real-checkpoint conversion, mesh quality and speed |
 | Node-pack families | Tiny checkpoints loaded through the Jeveration, LLaDA-Image, Unlimited-SVG and Audio8 packs' own loader code; Zonos3 and Qwen3-TTS are detection-only | Full-model conversion and generation in each pack |
 
 Current checks and commands are in [validation](release-validation.md).

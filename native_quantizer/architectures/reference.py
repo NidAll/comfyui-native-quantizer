@@ -9,6 +9,9 @@ from native_quantizer.dtypes import FLOAT_DTYPES
 from native_quantizer.errors import PolicyError
 from native_quantizer.files import _load_json_object
 
+# Comfy-Org repacks, plus first-party ComfyUI repacks that Comfy-Org does not mirror.
+OFFICIAL_REFERENCE_REPO = re.compile(r'Comfy-Org/[A-Za-z0-9._-]+|ideogram-ai/Ideogram-4\.6-dev-Comfy')
+
 
 def load_reference_recipe(path, info, detection):
     recipe = _load_json_object(path, 'reference recipe')
@@ -22,11 +25,11 @@ def validate_reference_recipe(recipe, info, detection):
     source = recipe['source']
     if (not isinstance(source, dict) or set(source) != {'repo', 'revision', 'file'}
             or not isinstance(source['repo'], str)
-            or not re.fullmatch(r'Comfy-Org/[A-Za-z0-9._-]+', source['repo'])
+            or not OFFICIAL_REFERENCE_REPO.fullmatch(source['repo'])
             or not isinstance(source['revision'], str)
             or not re.fullmatch(r'[0-9a-f]{40}', source['revision'])
             or not isinstance(source['file'], str) or not source['file'].endswith('.safetensors')):
-        raise PolicyError('reference recipe requires a pinned Comfy-Org artifact identity')
+        raise PolicyError('reference recipe requires a pinned official artifact identity')
     if recipe['architecture'] != detection.architecture:
         raise PolicyError('reference recipe architecture disagrees with detected architecture')
     weights, layers = recipe['weights'], recipe['layers']

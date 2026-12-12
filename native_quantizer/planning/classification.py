@@ -41,13 +41,15 @@ def classify_tensors(info: CheckpointInfo, detection: DetectionResult,
                      output_dtype: Optional[torch.dtype],
                      min_numel: Optional[int],
                      components: str = COMPONENT_AUTO,
-                     quantize_text_embeddings: bool = False) -> List[TensorDecision]:
+                     quantize_text_embeddings: bool = False,
+                     native_algorithm: Optional[str] = None) -> List[TensorDecision]:
     """Classify diffusion and text-encoder linears without crossing components.
 
     ``auto`` preserves the historical behavior for diffusion checkpoints and
     automatically switches to text-encoder rules for standalone CLIP/T5/LLM/
     BERT checkpoints. ``all`` additionally finds recognized text towers outside
-    an explicitly prefixed diffusion model.
+    an explicitly prefixed diffusion model. ``native_algorithm`` names the format
+    a native (non-planned) conversion writes, enabling ``quantize_int8_only`` rules.
     """
     if components not in COMPONENT_CHOICES:
         raise PolicyError(
@@ -157,13 +159,15 @@ def classify_tensors(info: CheckpointInfo, detection: DetectionResult,
         q_re = policy.quantize_re()
         k_re = policy.keep_re()
         x_re = policy.exclude_re()
-        if x_re.search(rel):
+        int8_only = bool(native_algorithm == FORMAT_INT8
+                         and policy.quantize_int8_only_re().search(rel))
+        if not int8_only and x_re.search(rel):
             decisions.append(TensorDecision(
                 name, DecisionKind.KEEP,
                 f"policy exclude for {policy.family}; passthrough",
                 component=component))
             continue
-        if k_re.search(rel):
+        if not int8_only and k_re.search(rel):
             decisions.append(TensorDecision(
                 name, DecisionKind.KEEP_PRECISION,
                 f"policy keep for {policy.family}; passthrough",
@@ -171,6 +175,7 @@ def classify_tensors(info: CheckpointInfo, detection: DetectionResult,
             continue
 
         candidate = bool(q_re.search(rel)) if policy.quantize else True
+        candidate = candidate or int8_only
         user_forced = bool(include_re is not None and include_re.search(name))
         if user_forced:
             candidate = True

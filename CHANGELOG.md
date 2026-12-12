@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Add the `direct3d_v3` family for Direct3D-V3 (512, 1024 and 1536). INT8 ConvRot
+  selects the same 207 linears as the official Comfy-Org files; other formats keep
+  block modulation at source precision. These files were previously taken for
+  Hunyuan3D 2.1.
+- Add the `ace_music_flash` family for ACE Music V1 Flash. The bundled checkpoint
+  was previously taken for a plain Qwen3.5 text encoder. With `--components all`
+  INT8 ConvRot selects the same 600 linears as the official Comfy-Org file.
+- Recognize Ideogram 4.6 in `ideogram4`, report the version and refuse incomplete
+  reference-image tensors. INT8 and INT8 ConvRot output for Ideogram 4 and 4.6 now
+  also quantizes block modulation, matching the official 204-layer files; every
+  other format still keeps it at source precision.
+- Extract exact recipes from the first-party Ideogram 4.6 repack, including its
+  gated access through the user's own Hugging Face login.
+- Keep the small recurrent `in_proj_a/b` controls of Qwen3.5 text encoders at
+  source precision when they are bundled in a diffusion checkpoint, as standalone
+  encoders already did. Unfinished W4A8/W6A8/mixed jobs for Ideogram 4 and
+  Qwen-style text encoders cannot resume across this change; others are unaffected.
 - Remove the optional Textual frontend (Quantizer Studio); the CLI and the
   Python API are the only interfaces.
 - Speed up conversion I/O without changing output bytes: hash source shards in

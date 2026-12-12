@@ -333,6 +333,19 @@ def detect_architecture(info: CheckpointInfo, override: Optional[str] = None,
             ["genre_embedder.weight"],
             [],
         ))
+    # ACE Music V1 Flash: Qwen3.5 hybrid blocks with refiner banks from layer 18.
+    # The layout is complete and shape-checked, so the plain Qwen3.5 text-encoder
+    # fallback below cannot claim a partial or malformed file.
+    flash_signature = ("embeddings.hk_music_token_pair_proj.weight", "layers.23.refiner_key",
+                       "layers.0.linear_attn.in_proj_qkv.weight",
+                       "layers.3.self_attn.q_proj.weight", "proj_in.weight", "flow_head.weight")
+    if has(*flash_signature):
+        pair, bank, qkv, query, proj_in, head = (model_shape(k) for k in flash_signature)
+        if all(s and len(s) == 2 and min(s) > 0 for s in (pair, bank, qkv, query, proj_in, head)):
+            width = pair[0]
+            if (bank == (16, width) and qkv[1] == query[1] == head[1] == width
+                    and proj_in == (width, 4 * width)):
+                candidates.append(("ace_music_flash", list(flash_signature), []))
     # 13. pixart
     if has("t_block.1.weight"):
         pixart_family = "pixart" if has("ar_embedder.mlp.0.weight") else "pixart_sigma"
@@ -708,9 +721,20 @@ def detect_architecture(info: CheckpointInfo, override: Optional[str] = None,
                            [s for s in ("img_in.weight", "transformer_blocks.0.attn.to_q.weight",
                                         "time_text_embed.addition_t_embedding.weight") if has(s)]))
     # 26. ideogram4
+    ideogram_refs = ("ref_latent_proj.weight", "reference_latent_indicator.weight")
     if has("embed_image_indicator.weight"):
-        candidates.append(("ideogram4", ["embed_image_indicator.weight"],
-                           [s for s in ("input_proj.weight", "layers.0.attn.qkv.weight") if has(s)]))
+        evidence = ["embed_image_indicator.weight"]
+        coherent = True
+        if any_of(*ideogram_refs):  # 4.6: reference tokens are 2x2 groups of latent tokens
+            final, indicator, ref, ref_indicator = (model_shape(k) for k in (
+                "final_layer.linear.weight", "embed_image_indicator.weight", *ideogram_refs))
+            coherent = (all(s and len(s) == 2 for s in (final, indicator, ref, ref_indicator))
+                        and ref == (final[1], 4 * final[0]) and indicator == ref_indicator == (2, final[1]))
+            evidence += ideogram_refs
+        if coherent:
+            candidates.append(("ideogram4", evidence,
+                               [s for s in ("input_proj.weight", "final_layer.linear.weight",
+                                            "layers.0.attention.qkv.weight") if has(s)]))
     # 27. krea2
     if has("txtfusion.projector.weight"):
         candidates.append(("krea2", ["txtfusion.projector.weight"],
@@ -741,8 +765,26 @@ def detect_architecture(info: CheckpointInfo, override: Optional[str] = None,
     if has("layers.0.mlp.linear_fc2.weight"):
         candidates.append(("ernie_image", ["layers.0.mlp.linear_fc2.weight"],
                            [s for s in ("text_proj.weight",) if has(s)]))
+    # Direct3D-V3 shares Hunyuan3D v2.1's block names, so its decoder tensors also
+    # keep an incomplete or malformed file away from that detector.
+    direct3d_signature = ("decoder.res_blocks.0.compact_proj.weight", "decoder.input_proj.weight",
+                          "x_embedder.weight", "blocks.0.attn1.to_q.weight",
+                          "blocks.0.attn2.to_k.weight", "blocks.0.adaLN_modulation.1.weight")
+    if has(*direct3d_signature):
+        compact, voxel_in, embed, query, context, modulation = (model_shape(k) for k in direct3d_signature)
+        if all(s and len(s) == 2 and min(s) > 0
+               for s in (compact, voxel_in, embed, query, context, modulation)):
+            width = embed[0]
+            channels, in_channels = voxel_in
+            # Both projections flatten the same voxel patch, at different channel counts.
+            if (compact[0] == context[0] == width and query == (width, width)
+                    and modulation == (6 * width, width)
+                    and embed[1] % in_channels == 0
+                    and compact[1] == embed[1] // in_channels * channels):
+                candidates.append(("direct3d_v3", list(direct3d_signature), []))
     # Hunyuan3D v2.1 has a separate DiT layout from the Flux-style v2 model.
-    if has("t_embedder.mlp.2.weight", "blocks.0.attn1.k_norm.weight"):
+    elif (has("t_embedder.mlp.2.weight", "blocks.0.attn1.k_norm.weight")
+          and not any_of(*direct3d_signature[:2])):
         candidates.append(("hunyuan3d21",
                            ["t_embedder.mlp.2.weight",
                             "blocks.0.attn1.k_norm.weight"],
@@ -820,9 +862,11 @@ def detect_architecture(info: CheckpointInfo, override: Optional[str] = None,
     if best is None:
         # try generic signature matching against the registry for anything missed
         for fam in REGISTRY_ORDER:
-            if fam in {'flux3', 'iris', 'kandinsky6', 'kandinsky6_sr', 'kandinsky_imagesr2', 'minicpm_v47', 'lfm3_vl_2b', 'fibo2', 'moss_image',
+            if fam in {'ace_music_flash', 'direct3d_v3', 'ideogram4', 'flux3', 'iris', 'kandinsky6', 'kandinsky6_sr', 'kandinsky_imagesr2', 'minicpm_v47', 'lfm3_vl_2b', 'fibo2', 'moss_image',
                        'pan2', 'jeveration', 'unlimited_svg', 'llada_image', 'audio8', 'zonos3', 'qwen3_tts'}:
                 # These families require complete, shape-checked signatures.
+                continue
+            if fam == 'text_encoder_qwen35' and any_of(*flash_signature[:2]):
                 continue
             if fam == 'pixeldit' and any_of('y_embedder.layer_pool.weight',
                                             'blocks.0.attn.q_norm_x.weight'):
@@ -875,6 +919,8 @@ def detect_architecture(info: CheckpointInfo, override: Optional[str] = None,
             qkv_layout="fused" if has("single_blocks.0.qkv.weight") else "split",
             flow_map=has("ref_time_in.in_layer.weight"),
         )
+    if fam == "ideogram4":
+        detected_classifier_info["variant"] = "4.6" if has(*ideogram_refs) else "4"
     if fam == "ming_image":
         variant = "design-layer" if has_cap_pad_token else "design"
         detected_classifier_info["variant"] = variant
