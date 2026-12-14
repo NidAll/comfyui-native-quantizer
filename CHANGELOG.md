@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Add the `fastpan2` family for FastPAN2 (ComfyUI `PAN2` with the VSA gate
+  `to_gate_compress`). INT8 ConvRot selects the same 572 linears as the official
+  Comfy-Org file: joint attention including the gate and both feed-forwards; the
+  context refiner stays at source precision. FastPAN2 files were previously taken
+  for plain PAN 2, which left the gates floating and quantized the refiner. A
+  PAN 2 file whose gate is not square is now refused.
 - Add `--format w5a8` (five-bit weights, about 35% of BF16) and the experimental
   `--format w3a8` (three-bit weights, about 22%), ComfyUI's native `w5a8_int8` and
   `w3a8_int8`. Both need comfy-kitchen 0.2.42+ and ComfyUI 0.47.0+ and support

@@ -207,6 +207,9 @@ def headers():
         'transformer_blocks.0.attn.norm_added_q.weight': (128,),
         'context_refiner.0.attn.to_q.weight': (256, 256),
     }
+    # FastPAN2: the same class with the square VSA gate in every block.
+    cases['fastpan2'] = dict(cases['pan2'], **{
+        'transformer_blocks.0.attn.to_gate_compress.weight': (256, 256)})
     # Owner node-pack layouts, from each pack's loader and quantization script.
     cases['jeveration'] = {
         'lm.model.embed_tokens.weight': (1024, 256),

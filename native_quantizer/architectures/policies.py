@@ -819,6 +819,35 @@ _register(FamilyPolicy(
 ))
 
 
+# FastPAN2: ComfyUI builds it with the PAN2 class (gate_compress=True, PDD heads
+# from the "config" metadata). The selection follows the official Comfy-Org
+# FastPAN2 INT8 ConvRot file: every joint-block attention linear including the
+# VSA gate, both feed-forwards, and nothing in the context refiner.
+_register(FamilyPolicy(
+    family="fastpan2",
+    comfyui_classes=("FastPAN2",),
+    detect_primary=(),
+    detect_hints=(),
+    quantize=(
+        r"^transformer_blocks\.\d+\.attn\."
+        r"(to_q|to_k|to_v|add_q_proj|add_k_proj|add_v_proj|to_out\.0|to_add_out|to_gate_compress)\.weight$",
+        r"^transformer_blocks\.\d+\.(ff|ff_context)\.net\.(0\.proj|2)\.weight$",
+    ),
+    keep=(
+        r"^(x_embedder|time_embedder|context_embedder|context_type_embedding|context_refiner|norm_out|"
+        r"proj_out|adaln_t_table)(\.|$)",
+        r"^transformer_blocks\.\d+\.(norm1|scale_shift_table_context|comfy_attention)(\.|$)",
+    ),
+    exclude=UNIVERSAL_EXCLUDE,
+    runtime_status="experimental",
+    notes="FastPAN2, the PDD-distilled PAN 2 with the VSA attention gate (ComfyUI PAN2 with "
+          "gate_compress). Joint-attention linears including to_gate_compress and both block "
+          "feed-forwards are quantized, as in the official INT8 file; the context refiner, "
+          "embedders, per-block modulation, context scale-shift tables, QK norms, the PDD output "
+          "head and adaln_t_table stay at source precision.",
+))
+
+
 _register(FamilyPolicy(
     family="jeveration",
     comfyui_classes=("Jeveration",),  # node-pack loader, not a ComfyUI model class
