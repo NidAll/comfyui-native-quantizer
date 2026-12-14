@@ -59,6 +59,7 @@ fails. The output records the reference identity, recipe digest and layer settin
 | `ideogram4` (4 and 4.6) | Fused QKV, output and `w1/w2/w3`; INT8 output adds block modulation as the official files do. Official artifacts select 204 linears. See [Ideogram 4](ideogram4.md). |
 | `ace_music_flash` | Qwen3.5-hybrid DiT plus, with `--components all`, the bundled LM and two text encoders. The official artifact selects 600 linears. See [ACE Music V1 Flash](ace-music-flash.md). |
 | `direct3d_v3` | Block attention, MLP and skip linears plus the decoder's token-level attention and compact projections; INT8 output adds block modulation. Official artifacts select 207 linears. See [Direct3D-V3](direct3d-v3.md). |
+| `fastpan2` | PAN 2 with the square VSA gate in every joint block. Joint attention including `to_gate_compress` and both feed-forwards; the context refiner stays floating. The official artifact selects 572 linears. See [FastPAN2](fastpan2.md). |
 | `trellis2` / Pixal3D | Selects nested `mlp.mlp` and `cross_attn.cross_attn_block` native linears. Generic policies preserve projection heads; an exact reference can reproduce their official selection. |
 
 The diffusion registry of the reviewed ComfyUI (`35415aed`) contains 114 classes.

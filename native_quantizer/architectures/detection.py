@@ -503,9 +503,20 @@ def detect_architecture(info: CheckpointInfo, override: Optional[str] = None,
                 and ff and len(ff) == 2 and ff[1] == dim and ff[0] % 2 == 0
                 and ff_ctx and len(ff_ctx) == 2 and ff_ctx[1] == dim and ff_ctx[0] % 2 == 0
                 and add_q == (dim, dim)):
-            candidates.append(("pan2", list(pan2_signature),
-                               [s for s in ("context_type_embedding", "adaln_t_table",
-                                            "context_refiner.0.attn.to_q.weight") if has(s)]))
+            pan2_hints = [s for s in ("context_type_embedding", "adaln_t_table",
+                                      "context_refiner.0.attn.to_q.weight") if has(s)]
+            # FastPAN2 adds the square VSA gate to every block (ComfyUI derives
+            # gate_compress from block 0). Any other gate shape fits neither.
+            pan2_gate = "transformer_blocks.0.attn.to_gate_compress.weight"
+            if not has(pan2_gate):
+                candidates.append(("pan2", list(pan2_signature), pan2_hints))
+            elif model_shape(pan2_gate) == (dim, dim):
+                candidates.append(("fastpan2", [*pan2_signature, pan2_gate], pan2_hints))
+            else:
+                # Lens shares names with PAN 2; do not let a malformed gate fall back to it.
+                raise UnknownArchitectureError(
+                    f"PAN 2 checkpoint has {pan2_gate} with shape {model_shape(pan2_gate)}; "
+                    f"ComfyUI expects ({dim}, {dim}). Refusing to guess.")
             classifier_info = {"dim": dim, "adaln_curves": has("adaln_t_table")}
 
     # Jeveration (ComfyUI-Jeveration single-file builds): Qwen3.5 trunk under
@@ -863,7 +874,7 @@ def detect_architecture(info: CheckpointInfo, override: Optional[str] = None,
         # try generic signature matching against the registry for anything missed
         for fam in REGISTRY_ORDER:
             if fam in {'ace_music_flash', 'direct3d_v3', 'ideogram4', 'flux3', 'iris', 'kandinsky6', 'kandinsky6_sr', 'kandinsky_imagesr2', 'minicpm_v47', 'lfm3_vl_2b', 'fibo2', 'moss_image',
-                       'pan2', 'jeveration', 'unlimited_svg', 'llada_image', 'audio8', 'zonos3', 'qwen3_tts'}:
+                       'pan2', 'fastpan2', 'jeveration', 'unlimited_svg', 'llada_image', 'audio8', 'zonos3', 'qwen3_tts'}:
                 # These families require complete, shape-checked signatures.
                 continue
             if fam == 'text_encoder_qwen35' and any_of(*flash_signature[:2]):

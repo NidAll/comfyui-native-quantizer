@@ -43,6 +43,7 @@ serialization and block-loading evidence does not establish generation quality.
 | Architecture policies | Independent signatures, variant separation, selection and precision guards | Real checkpoint and workflow acceptance per architecture |
 | Iris | Tiny complete native forward and aligned projection dispatch | Full-checkpoint quality, workload memory and adapter behavior |
 | Kandinsky 6/SR | Native namespaces, dimensions and protected-tensor conversion fixtures | Complete extension forwards and audio/video/SR quality |
+| FastPAN2 | Selection equal to the official INT8 header; synthetic conversion keeps the PDD `config` metadata; optional ComfyUI tests build its model and load converted layers strictly | Real-checkpoint conversion, sparse attention, image quality and speed |
 | PAN 2, SAM 3/3.1, Depth Anything 3 | ComfyUI meta-device models and existing headers route to the intended block linears | Real-checkpoint conversion, loading and output quality |
 | Ideogram 4/4.6, ACE Music V1 Flash | Selection equal to the official INT8 headers; small synthetic models or blocks loaded strictly and run through ComfyUI's own classes | Real-checkpoint conversion, image/audio quality and speed |
 | Direct3D-V3 | Selection equal to the official INT8 headers; a small synthetic model loaded strictly and run through ComfyUI's own class; the real 512 model converted to INT8 and compared on one mesh without an image | Image-guided mesh quality, 1024/1536 models and speed |
