@@ -35,9 +35,8 @@ the patch and context embedders, the context type embedding, `adaln_t_table`,
 per-block `norm1.linear` modulation and context scale-shift tables, QK norms,
 `norm_out` and the PDD `proj_out`. Other formats use the same layer set.
 
-Two differences from plain PAN 2 come from the official files: the gate is
-quantized, and the context refiner is kept. The `pan2` family is unchanged and
-still quantizes the refiner.
+The one difference from plain PAN 2 is the gate, which is quantized. Both
+families keep the context refiner, as both official files do.
 
 The official file also carries `transformer_blocks.0.comfy_attention.config`,
 an attention-method setting that ComfyUI writes. The converter does not add it;

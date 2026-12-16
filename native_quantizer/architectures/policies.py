@@ -803,19 +803,19 @@ _register(FamilyPolicy(
         r"^transformer_blocks\.\d+\.attn\."
         r"(to_q|to_k|to_v|add_q_proj|add_k_proj|add_v_proj|to_out\.0|to_add_out)\.weight$",
         r"^transformer_blocks\.\d+\.(ff|ff_context)\.net\.(0\.proj|2)\.weight$",
-        r"^context_refiner\.\d+\.attn\.(to_q|to_k|to_v|to_out\.0)\.weight$",
-        r"^context_refiner\.\d+\.ff\.net\.(0\.proj|2)\.weight$",
     ),
+    # The official Comfy-Org PAN 2 INT8 ConvRot file keeps the context refiner in BF16.
     keep=(
-        r"^(x_embedder|time_embedder|context_embedder|context_type_embedding|norm_out|proj_out|"
-        r"adaln_t_table)(\.|$)",
+        r"^(x_embedder|time_embedder|context_embedder|context_type_embedding|context_refiner|norm_out|"
+        r"proj_out|adaln_t_table)(\.|$)",
         r"^transformer_blocks\.\d+\.(norm1|scale_shift_table_context)(\.|$)",
     ),
     exclude=UNIVERSAL_EXCLUDE,
     runtime_status="experimental",
-    notes="PAN 2 joint image/context DiT (ComfyUI comfy/ldm/pan2). Joint-attention, SwiGLU and "
-          "context-refiner linears are quantized; patch/time/context embedders, per-block "
-          "modulation, context scale-shift tables, QK norms and the output head stay at source precision.",
+    notes="PAN 2 joint image/context DiT (ComfyUI comfy/ldm/pan2). Joint-attention and SwiGLU "
+          "linears are quantized, as in the official INT8 file; the context refiner, patch/time/context "
+          "embedders, per-block modulation, context scale-shift tables, QK norms and the output head "
+          "stay at source precision.",
 ))
 
 

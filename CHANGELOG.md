@@ -8,6 +8,9 @@
   context refiner stays at source precision. FastPAN2 files were previously taken
   for plain PAN 2, which left the gates floating and quantized the refiner. A
   PAN 2 file whose gate is not square is now refused.
+- `pan2` now keeps the context refiner at source precision, as the official
+  Comfy-Org PAN 2 INT8 ConvRot file does: 528 linears instead of 552. Unfinished
+  `pan2` jobs started before this change will not resume.
 - Add `--format w5a8` (five-bit weights, about 35% of BF16) and the experimental
   `--format w3a8` (three-bit weights, about 22%), ComfyUI's native `w5a8_int8` and
   `w3a8_int8`. Both need comfy-kitchen 0.2.42+ and ComfyUI 0.47.0+ and support
