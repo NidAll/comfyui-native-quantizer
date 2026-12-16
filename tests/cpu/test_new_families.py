@@ -106,9 +106,11 @@ class NewFamilyTests(unittest.TestCase):
             'norm_out.linear.weight': (512, 256), 'time_embedder.linear_1.weight': (256, 256)}))
         self.assertEqual(detection.architecture, 'pan2')
         for name in ('transformer_blocks.0.attn.to_add_out.weight', 'transformer_blocks.0.ff_context.net.2.weight',
-                     'context_refiner.0.ff.net.0.proj.weight', 'transformer_blocks.0.attn.add_q_proj.weight'):
+                     'transformer_blocks.0.attn.add_q_proj.weight'):
             self.assertEqual(kinds[name], q.DecisionKind.QUANTIZE, name)
-        for name in ('transformer_blocks.0.norm1.linear.weight', 'context_embedder.1.weight', 'proj_out.weight',
+        # The official INT8 file keeps the context refiner in BF16.
+        for name in ('context_refiner.0.ff.net.0.proj.weight', 'context_refiner.0.attn.to_q.weight',
+                     'transformer_blocks.0.norm1.linear.weight', 'context_embedder.1.weight', 'proj_out.weight',
                      'norm_out.linear.weight', 'time_embedder.linear_1.weight', 'x_embedder.weight',
                      'transformer_blocks.0.scale_shift_table_context'):
             self.assertNotEqual(kinds[name], q.DecisionKind.QUANTIZE, name)

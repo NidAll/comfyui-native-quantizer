@@ -155,12 +155,12 @@ class FastPan2Tests(unittest.TestCase):
                 self.assertNotEqual(kinds[name], DecisionKind.QUANTIZE)
 
     def test_nearest_families_are_unchanged(self):
-        # Plain PAN 2 keeps its existing policy, which also quantizes the context refiner.
+        # Plain PAN 2 has no gate; like the official PAN 2 INT8 file, it also keeps the refiner.
         detection, kinds = decisions(pan2_shapes(gate=False, heads=1, curves=False))
         self.assertEqual(detection.architecture, 'pan2')
         self.assertNotIn('transformer_blocks.0.attn.to_gate_compress', quantized(kinds))
-        self.assertEqual(kinds['context_refiner.0.attn.to_q.weight'], DecisionKind.QUANTIZE)
-        self.assertEqual(len(quantized(kinds)), 44 * 12 + 4 * 6)
+        self.assertNotEqual(kinds['context_refiner.0.attn.to_q.weight'], DecisionKind.QUANTIZE)
+        self.assertEqual(len(quantized(kinds)), 44 * 12)
         for family in ('pan2', 'lens', 'fastpan2'):
             with self.subTest(family=family):
                 self.assertEqual(detect_architecture(_ckpt(list(headers()[family].items()))).architecture, family)
