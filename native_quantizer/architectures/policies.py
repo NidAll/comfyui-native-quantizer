@@ -1392,12 +1392,21 @@ _register(FamilyPolicy(
     quantize=(
         r"^language_model\.model\.layers\.\d+\.self_attn\."
         r"(q_proj|k_proj|v_proj|o_proj)(_mot_gen)?\.weight$",
-        r"^language_model\.model\.layers\.\d+\.mlp\."
-        r"(gate_proj|up_proj|down_proj)(_mot_gen)?\.weight$",
+        r"^language_model\.model\.layers\.\d+\.mlp(_mot_gen)?\."
+        r"(gate_proj|up_proj|down_proj)\.weight$",
     ),
-    keep=(r"^(fm_modules|vae|text_encoders|language_model\.lm_head)(\.|$)",),
+    # Comfy-Org's INT8 ConvRot release also stores the token embedding and
+    # output head as INT8; other formats keep them in source precision.
+    quantize_int8_only=(r"^language_model\.(model\.embed_tokens|lm_head)\.weight$",),
+    keep=(r"^(fm_modules|vae|text_encoders)(\.|$)",
+          r"^language_model\.(model\.embed_tokens|lm_head)(\.|$)"),
     exclude=UNIVERSAL_EXCLUDE, runtime_status="experimental",
-    notes="SenseNova language backbone only; vision and output modules stay unchanged.",
+    # ComfyUI renames SenseNova keys before it reads quant metadata, so each
+    # layer config travels with its weight as a .comfy_quant tensor.
+    inline_layer_config=True,
+    notes=("SenseNova U1 language backbone: understanding and generation attention "
+           "and MLP linears; INT8 formats also quantize embed_tokens and lm_head "
+           "like Comfy-Org's INT8 ConvRot file. Vision and flow modules stay unchanged."),
 ))
 
 
