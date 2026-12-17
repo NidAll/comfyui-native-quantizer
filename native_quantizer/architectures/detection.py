@@ -778,6 +778,7 @@ def detect_architecture(info: CheckpointInfo, override: Optional[str] = None,
                            [s for s in ("text_proj.weight",) if has(s)]))
     # Direct3D-V3 shares Hunyuan3D v2.1's block names, so its decoder tensors also
     # keep an incomplete or malformed file away from that detector.
+    direct3d_info: Dict[str, Any] = {}
     direct3d_signature = ("decoder.res_blocks.0.compact_proj.weight", "decoder.input_proj.weight",
                           "x_embedder.weight", "blocks.0.attn1.to_q.weight",
                           "blocks.0.attn2.to_k.weight", "blocks.0.adaLN_modulation.1.weight")
@@ -787,12 +788,22 @@ def detect_architecture(info: CheckpointInfo, override: Optional[str] = None,
                for s in (compact, voxel_in, embed, query, context, modulation)):
             width = embed[0]
             channels, in_channels = voxel_in
+            depth = 0
+            while any(k.startswith(f"blocks.{depth}.") for k in stripped):
+                depth += 1
+            # ComfyUI gives the blocks after the middle one a skip projection (1.1 has an even depth).
+            skips = {i for i in range(depth) if f"blocks.{i}.skip_linear.weight" in stripped}
             # Both projections flatten the same voxel patch, at different channel counts.
             if (compact[0] == context[0] == width and query == (width, width)
                     and modulation == (6 * width, width)
                     and embed[1] % in_channels == 0
-                    and compact[1] == embed[1] // in_channels * channels):
+                    and compact[1] == embed[1] // in_channels * channels
+                    and skips == set(range(depth // 2 + 1, depth))):
                 candidates.append(("direct3d_v3", list(direct3d_signature), []))
+                # ComfyUI selects Direct3DV3_1_1 by its 22 blocks.
+                direct3d_info = {"depth": depth, "decoder_channels": channels}
+                if depth in (17, 22):
+                    direct3d_info["variant"] = "1.1" if depth == 22 else "1.0"
     # Hunyuan3D v2.1 has a separate DiT layout from the Flux-style v2 model.
     elif (has("t_embedder.mlp.2.weight", "blocks.0.attn1.k_norm.weight")
           and not any_of(*direct3d_signature[:2])):
@@ -930,6 +941,8 @@ def detect_architecture(info: CheckpointInfo, override: Optional[str] = None,
             qkv_layout="fused" if has("single_blocks.0.qkv.weight") else "split",
             flow_map=has("ref_time_in.in_layer.weight"),
         )
+    if fam == "direct3d_v3":
+        detected_classifier_info.update(direct3d_info)
     if fam == "ideogram4":
         detected_classifier_info["variant"] = "4.6" if has(*ideogram_refs) else "4"
     if fam == "ming_image":
