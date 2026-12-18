@@ -765,7 +765,7 @@ _register(FamilyPolicy(
 _register(FamilyPolicy(
     family="kandinsky_imagesr2",
     linear_alignment=(16, 256),
-    comfyui_classes=("KandinskyImageSR2",),
+    comfyui_classes=("KandinskyImageSR2", "KandinskyImageSR"),
     detect_primary=(
         "visual_embeddings.in_layer.weight",
         "out_layer.out_layer.weight",
@@ -786,7 +786,8 @@ _register(FamilyPolicy(
     exclude=UNIVERSAL_EXCLUDE[:2],
     max_rel_l2=0.03,
     notes="Kandinsky-ImageSR-2.0 text-free baked visual DiT (folded FP32 tables, raw modulation linears or upstream "
-          "visual_modulation_table; fused to_qkv or split Q/K/V). "
+          "visual_modulation_table; fused to_qkv or split Q/K/V). Stock ComfyUI (KandinskyImageSR) loads the upstream "
+          "split-Q/K/V table layout; the other layouts need the ComfyUI-Kandinsky-ImageSR2 pack. "
           "Boundary projections, modulation tables, xattn_bias_table and QK norms remain dense.",
 ))
 

@@ -487,7 +487,10 @@ def detect_architecture(info: CheckpointInfo, override: Optional[str] = None,
                         'model_dim': visual,
                         'ff_dim': ff_in[0],
                         'timesteps': xattn[0],
-                        'native_loader': 'ComfyUI-Kandinsky-ImageSR2',
+                        # Stock ComfyUI (KandinskyImageSR, since 8c2306cc) builds only the
+                        # upstream split-Q/K/V table layout; the pack loads every layout.
+                        'native_loader': ('ComfyUI' if mod_kind == 'table' and not is_fused
+                                          else 'ComfyUI-Kandinsky-ImageSR2'),
                     }
     # PAN 2 (ComfyUI comfy/ldm/pan2): joint image/context blocks, a context
     # refiner and per-block context scale-shift tables. Shape-checked so the

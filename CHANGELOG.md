@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `kandinsky_imagesr2` now also covers stock ComfyUI's `KandinskyImageSR` (added upstream
+  in ComfyUI 8c2306cc), which loads the upstream split-Q/K/V `visual_modulation_table`
+  layout the family already detected. Selection is unchanged: the same 300 block linears
+  as the vendor INT8 ConvRot file. Detection reports `native_loader: ComfyUI` for that
+  layout; folded, raw-linear and fused `to_qkv` files still need the ComfyUI-Kandinsky-ImageSR2 pack.
 - `direct3d_v3` now also covers Direct3D-V3-1.1 (ComfyUI `Direct3DV3_1_1`: 22 blocks,
   4 decoder channels). INT8 ConvRot selects the same 264 linears as the official
   Comfy-Org 1.1 files; other formats select 242. V3 selection is unchanged.

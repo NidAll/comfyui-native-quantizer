@@ -765,7 +765,7 @@ def _test_registry() -> str:
         "Chroma", "SeedVR2", "ChromaRadiance", "ACEStep", "Omnigen2", "Boogu",
         "Ideogram4", "Ideogram46", "AceMusicFlash", "Krea2", "MageFlow", "QwenImage", "JoyImage", "HunyuanImage21",
         "HunyuanImage21Refiner", "HunyuanVideo15", "HunyuanVideo15_SR_Distilled",
-        "Kandinsky5", "Kandinsky5Image", "ACEStep15", "LongCatImage", "RT_DETR_v4",
+        "Kandinsky5", "Kandinsky5Image", "KandinskyImageSR", "ACEStep15", "LongCatImage", "RT_DETR_v4",
         "DepthAnything3", "ErnieImage", "SAM3", "SAM31", "CogVideoX_T2V",
         "CogVideoX_I2V", "CogVideoX_Inpaint", "MiniMaxH3Image", "PAN2", "WAN22_RelayVSR",
     }

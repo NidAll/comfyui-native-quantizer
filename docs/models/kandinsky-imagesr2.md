@@ -1,9 +1,17 @@
 # Kandinsky-ImageSR-2.0
 
-Family: `kandinsky_imagesr2` (`KandinskyImageSR2` is an alias). The policy covers
-the text-free baked visual DiT that the separate `ComfyUI-Kandinsky-ImageSR2`
-node pack loads. Stock ComfyUI does not register this model; this quantizer does
-not install or modify that loader.
+Family: `kandinsky_imagesr2` (`KandinskyImageSR2` and ComfyUI's `KandinskyImageSR`
+are aliases). The policy covers the text-free baked visual DiT in two loaders:
+
+- Stock ComfyUI registers `KandinskyImageSR` since commit 8c2306cc (2026-12-16,
+  reviewed at 35788a33). It builds its Kandinsky 5 DiT with 26 `baked_timesteps`
+  and loads only the current upstream layout below with split Q/K/V. Detection
+  reports `native_loader: ComfyUI` for that layout. The quantizer writes the
+  layer configs as header `_quantization_metadata`, which ComfyUI's loaders turn
+  into the per-layer `.comfy_quant` tensors the vendor files carry inline.
+- The separate `ComfyUI-Kandinsky-ImageSR2` node pack loads every layout below,
+  including its own folded and fused `to_qkv` conversions. This quantizer does
+  not install or modify that loader.
 
 Detection requires the complete visual signature with consistent shapes
 (embedding, output projection, cross-attention bias table, QK norm, feed-forward
@@ -31,8 +39,18 @@ comfyquant imagesr2.safetensors --no-config --format int8-convrot \
   --output imagesr2-int8.safetensors --validate
 ```
 
-Evidence: header fixtures for all three modulation layouts and their shape
-boundaries, a synthetic `--validate` conversion with byte-identical protected
-tensors, and routing of an existing converted file's header to the same 200
-block linears the pack's own quantization script selects. No real checkpoint
-was converted for this policy, and generation quality is not established here.
+Evidence: ComfyUI's `KandinskyImageSR` built on the meta device has the same
+707 tensor names and shapes as the upstream BF16 transformer header, and routes
+here with bare and prefixed keys. Its INT8 and default selections are the 300
+block linears (Q/K/V, attention output and both feed-forwards in each of the 50
+blocks) that the vendor `kandinskylab/Kandinsky-ImageSR-2.0-INT8-ConvRot` and
+`-W4A8-ConvRot` files quantize; only their headers were read. A small synthetic
+model (width 256, 2 blocks) converted to INT8 ConvRot loads strictly into
+ComfyUI's class with mixed-precision ops and runs. The family's 0.03
+reconstruction gate rejects W4A8 on those synthetic weights (about 0.07), so
+only INT8 ConvRot has been converted for this class. Also: header fixtures for
+all three modulation layouts and their shape boundaries, a synthetic `--validate`
+conversion with byte-identical protected tensors, and routing of an existing
+converted file's header to the same 200 block linears the pack's own
+quantization script selects. No real checkpoint was converted for this policy,
+and generation quality is not established here.
