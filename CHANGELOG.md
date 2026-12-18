@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Direct3D-V3 detection now refuses a file whose `skip_linear` projections are
+  missing or not on the blocks after the middle one, and reports the block count,
+  decoder channels and version (`1.0` or `1.1`, recorded as `model_variant`).
 - `kandinsky_imagesr2` now also covers stock ComfyUI's `KandinskyImageSR` (added upstream
   in ComfyUI 8c2306cc), which loads the upstream split-Q/K/V `visual_modulation_table`
   layout the family already detected. Selection is unchanged: the same 300 block linears

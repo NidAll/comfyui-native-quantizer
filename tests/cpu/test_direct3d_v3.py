@@ -43,6 +43,34 @@ def official_layers(depth, decoder_blocks):
     return main, {f'blocks.{i}.adaLN_modulation.1' for i in range(depth)}
 
 
+def full_layout(depth, channels, decoder_blocks=2, width=1536, context=5120, patch_voxels=512):
+    """Every weight of ComfyUI's Direct3DV3, written out without importing ComfyUI."""
+    attention = {'to_q': (width, width), 'to_k': (width, width), 'to_v': (width, width), 'out_proj': (width, width),
+                 'q_norm': (96,), 'k_norm': (96,)}
+    shapes = {'x_embedder.weight': (width, patch_voxels), 't_embedder.mlp.0.weight': (4 * width, width),
+              't_embedder.mlp.2.weight': (width, 4 * width)}
+    for i in range(depth):
+        block = {f'attn1.{k}': v for k, v in attention.items()}
+        block |= {f'attn2.{k}': v for k, v in attention.items()}
+        block |= {'attn2.to_k': (width, context), 'attn2.to_v': (width, context),
+                  'norm1': (width,), 'norm2': (width,), 'norm3': (width,),
+                  'mlp.fc1': (4 * width, width), 'mlp.fc2': (width, 4 * width),
+                  'adaLN_modulation.1': (6 * width, width)}
+        if i > depth // 2:
+            block |= {'skip_norm': (width,), 'skip_linear': (width, 2 * width)}
+        shapes |= {f'blocks.{i}.{k}.weight': v for k, v in block.items()}
+    shapes['decoder.input_proj.weight'] = (channels, 1)
+    for i in range(decoder_blocks):
+        block = {f'attn1.{k}': v for k, v in attention.items()}
+        block |= {'norm1': (channels,), 'norm2': (channels,),
+                  'compact_proj': (width, patch_voxels * channels), 'compact_unproj': (patch_voxels * channels, width),
+                  'mlp.fc1': (4 * channels, channels), 'mlp.fc2': (channels, 4 * channels),
+                  'adaLN_modulation.1': (patch_voxels * 6 * channels, width)}
+        shapes |= {f'decoder.res_blocks.{i}.{k}.weight': v for k, v in block.items()}
+    shapes['decoder.final_layer.linear.weight'] = (1, channels)
+    return shapes
+
+
 def selected(shapes, native_algorithm=None):
     info = _ckpt(list(shapes.items()))
     detection = detect_architecture(info)
@@ -92,6 +120,51 @@ class Direct3DV3Tests(unittest.TestCase):
             with self.subTest(tensors=tensors), self.assertRaises(UnknownArchitectureError):
                 detect_architecture(_ckpt(list(tensors.items())))
 
+    def test_versions_select_the_official_layers_without_comfyui(self):
+        for version, depth, channels, count in (('1.0', 17, 8, 207), ('1.1', 22, 4, 264)):
+            main, modulation = official_layers(depth, 2)
+            for prefix in ('', 'model.diffusion_model.'):
+                with self.subTest(version=version, prefix=prefix):
+                    shapes = {prefix + k: v for k, v in full_layout(depth, channels).items()}
+                    detection = detect_architecture(_ckpt(list(shapes.items())))
+                    self.assertEqual(detection.architecture, 'direct3d_v3')
+                    self.assertEqual(detection.classifier_info,
+                                     {'depth': depth, 'decoder_channels': channels, 'variant': version})
+                    _, int8 = selected(shapes, FORMAT_INT8)
+                    self.assertEqual(int8, {prefix + k for k in main | modulation})
+                    self.assertEqual(len(int8), count)
+                    self.assertEqual(selected(shapes)[1], {prefix + k for k in main})
+        # Another depth is still ComfyUI's Direct3DV3 class, without a version.
+        detection = detect_architecture(_ckpt(list(full_layout(4, 4, decoder_blocks=1).items())))
+        self.assertEqual(detection.classifier_info, {'depth': 4, 'decoder_channels': 4})
+
+    def test_misplaced_or_missing_skip_projections_refuse(self):
+        for depth, channels in ((17, 8), (22, 4)):
+            layout = full_layout(depth, channels)
+            first = depth // 2 + 1
+            broken = [{k: v for k, v in layout.items() if k != f'blocks.{first}.skip_linear.weight'},
+                      {k: v for k, v in layout.items() if k != f'blocks.{depth - 1}.skip_linear.weight'},
+                      # A skip on the middle block, where ComfyUI builds none.
+                      dict(layout, **{f'blocks.{depth // 2}.skip_linear.weight': (1536, 3072)}),
+                      # An extra skip before the middle (block 9, V3's first skip, in a 22-block file).
+                      dict(layout, **{f'blocks.{first - 3}.skip_linear.weight': (1536, 3072)})]
+            for tensors in broken:
+                with self.subTest(depth=depth, changed=sorted(set(tensors) ^ set(layout))), \
+                        self.assertRaises(UnknownArchitectureError):
+                    detect_architecture(_ckpt(list(tensors.items())))
+
+    def test_small_v3_1_1_layout_converts_without_comfyui(self):
+        g = torch.Generator().manual_seed(5)
+        layout = full_layout(4, 4, width=256, context=256, patch_voxels=64)
+        state = {name: torch.randn(shape, generator=g) * .03 for name, shape in layout.items()}
+        main, modulation = official_layers(4, 2)
+        layers, result, metadata = self.convert(state, 'int8-convrot', 'small-v3-1.1')
+        self.assertEqual(layers, dict.fromkeys(main | modulation, CONVROT))
+        for key, value in state.items():
+            if key.removesuffix('.weight') not in layers:
+                self.assertEqual(result[key].dtype, value.dtype, key)
+                self.assertTrue(torch.equal(result[key], value), key)
+
     def test_full_native_layout_selects_the_official_layers(self):
         ops, _ = load_comfy_cpu()
         from comfy import model_detection
@@ -110,6 +183,9 @@ class Direct3DV3Tests(unittest.TestCase):
                 self.assertEqual(model_detection.detect_unet_config(state, ''),
                                  {'image_model': 'direct3d_v3', 'depth': depth, 'decoder_channels': channels})
                 self.assertEqual(type(model_detection.model_config_from_unet(state, '')).__name__, comfy_class)
+                # Our classifier info agrees with ComfyUI's own detection.
+                info = detect_architecture(_ckpt(list(native.items()))).classifier_info
+                self.assertEqual((info['depth'], info['decoder_channels']), (depth, channels))
             main, modulation = official_layers(depth, 2)
             for prefix in ('', 'model.diffusion_model.'):
                 with self.subTest(variant=comfy_class, prefix=prefix):

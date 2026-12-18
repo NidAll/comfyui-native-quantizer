@@ -14,7 +14,11 @@ patterns do not depend on the block count, so one family covers both versions.
 The block names are also a complete Hunyuan3D 2.1 signature. The detector
 therefore checks the decoder, patch embedding and block shapes together, and
 refuses a file with missing or inconsistent tensors instead of calling it
-Hunyuan3D.
+Hunyuan3D. It also counts the blocks and requires `skip_linear` on exactly the
+blocks after the middle one, where ComfyUI builds them (9 to 16 in V3, 12 to 21
+in 1.1); a missing or misplaced skip projection is refused. Detection reports the
+block count, decoder channels and, for 17 or 22 blocks, the version (`1.0` or
+`1.1`), which the CLI prints and the output metadata records as `model_variant`.
 
 ## Recipe
 
