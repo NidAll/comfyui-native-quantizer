@@ -50,7 +50,7 @@ def main() -> int:
         for file, payload in files.items():
             assert '..' not in Path(file).parts and not Path(file).is_absolute(), file
             assert not file.endswith(FORBIDDEN_SUFFIXES), file
-            assert Path(file).name != 'AGENTS.md', file
+            assert Path(file).name not in {'AGENTS.md', 'CLAUDE.md'}, file
             assert '__pycache__' not in Path(file).parts, file
             assert not {'build', 'dist'}.intersection(Path(file).parts), file
             if file.endswith(('.py', '.md', '.toml', '.json', '.yaml', '.yml')):
