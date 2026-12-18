@@ -1046,7 +1046,7 @@ _register(FamilyPolicy(
 
 _register(FamilyPolicy(
     family="direct3d_v3",
-    comfyui_classes=("Direct3DV3",),
+    comfyui_classes=("Direct3DV3", "Direct3DV3_1_1"),
     detect_primary=("decoder.res_blocks.0.compact_proj.weight", "decoder.input_proj.weight"),
     detect_hints=("x_embedder.weight", "blocks.0.attn2.to_k.weight"),
     quantize=(
@@ -1064,7 +1064,8 @@ _register(FamilyPolicy(
     # UNIVERSAL_EXCLUDE would drop the whole "decoder." subtree.
     exclude=(),
     runtime_status="experimental",
-    notes="Direct3D-V3 sparse SDF transformer (512, 1024 and 1536 share one layout). INT8 "
+    notes="Direct3D-V3 sparse SDF transformer: V3 (17 blocks, 8 decoder channels) and V3-1.1 "
+          "(22 blocks, 4 decoder channels), each sharing one layout across 512, 1024 and 1536. INT8 "
           "follows the official Comfy-Org ConvRot files, including block modulation; other "
           "formats keep modulation at source precision. Per-voxel decoder modulation and MLPs "
           "always stay at source precision.",

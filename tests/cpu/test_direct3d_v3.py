@@ -1,8 +1,8 @@
-"""Direct3D-V3: official INT8 selection and a native forward on synthetic tensors.
+"""Direct3D-V3 and V3-1.1: official INT8 selection and a native forward on synthetic tensors.
 
-The layer set was read from the official INT8 ConvRot headers (207 layers, the same
-in the 512, 1024 and 1536 files). No real weight is used, so nothing here measures
-quality.
+The layer sets were read from the official INT8 ConvRot headers: 207 layers for V3 and
+264 for V3-1.1, each the same in its 512, 1024 and 1536 files. No real weight is used,
+so nothing here measures quality.
 """
 import contextlib
 import io
@@ -28,6 +28,9 @@ from tests.support import isolated_module as setUpModule, load_comfy_cpu
 
 CONVROT = {'format': 'int8_tensorwise', 'convrot': True, 'convrot_groupsize': 256}
 ATTENTION = ('to_q', 'to_k', 'to_v', 'out_proj')
+# V3-1.1 changes only the depth and decoder width, from the official 1.1 headers.
+V3_1_1 = dict(headers()['direct3d_v3'], **{
+    'decoder.input_proj.weight': (4, 1), 'decoder.res_blocks.0.compact_proj.weight': (1536, 2048)})
 
 
 def official_layers(depth, decoder_blocks):
@@ -55,14 +58,15 @@ class Direct3DV3Tests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
 
-    def model(self, operations):
+    def model(self, operations, depth, decoder_channels):
         from comfy.ldm.direct3d_v3.model import Direct3DV3
         # Heads stay 96 wide as in the real model; 4^3 patches keep the decoder 256-aligned.
-        return Direct3DV3(hidden_size=768, context_dim=256, depth=3, num_heads=8, patch_size=4,
-                          num_decoder_blocks=1, device='cpu', dtype=torch.float32, operations=operations)
+        return Direct3DV3(hidden_size=768, context_dim=256, depth=depth, num_heads=8, patch_size=4,
+                          decoder_channels=decoder_channels, num_decoder_blocks=1,
+                          device='cpu', dtype=torch.float32, operations=operations)
 
-    def convert(self, state, fmt):
-        source, output = self.root / 'source.safetensors', self.root / f'{fmt}.safetensors'
+    def convert(self, state, fmt, name):
+        source, output = self.root / f'{name}.safetensors', self.root / f'{name}-{fmt}.safetensors'
         save_file(state, str(source), metadata={'format': 'pt'})
         options = ConversionOptions(model=str(source), output=str(output), format=fmt, device='cpu',
                                     target_runtime='cpu', max_memory='64M', validate=True,
@@ -90,61 +94,75 @@ class Direct3DV3Tests(unittest.TestCase):
 
     def test_full_native_layout_selects_the_official_layers(self):
         ops, _ = load_comfy_cpu()
+        from comfy import model_detection
         from comfy.ldm.direct3d_v3.model import Direct3DV3
-        native = {k: tuple(v.shape) for k, v in Direct3DV3(
-            device='meta', dtype=torch.float16, operations=ops.disable_weight_init).state_dict().items()}
-        self.assertEqual(len(native), 526)
-        for name, shape in headers()['direct3d_v3'].items():
-            self.assertEqual(native[name], shape, name)
-        main, modulation = official_layers(17, 2)
-        for prefix in ('', 'model.diffusion_model.'):
-            with self.subTest(prefix=prefix):
-                shapes = {prefix + k: v for k, v in native.items()}
-                architecture, int8 = selected(shapes, FORMAT_INT8)
-                self.assertEqual(architecture, 'direct3d_v3')
-                self.assertEqual(int8, {prefix + k for k in main | modulation})
-                self.assertEqual(len(int8), 207)
-                self.assertEqual(selected(shapes)[1], {prefix + k for k in main})
+        for comfy_class, depth, channels, fixture, count, official in (
+                ('Direct3DV3', 17, 8, headers()['direct3d_v3'], 526, 207),
+                ('Direct3DV3_1_1', 22, 4, V3_1_1, 664, 264)):
+            state = Direct3DV3(depth=depth, decoder_channels=channels, device='meta', dtype=torch.float16,
+                               operations=ops.disable_weight_init).state_dict()
+            native = {k: tuple(v.shape) for k, v in state.items()}
+            with self.subTest(variant=comfy_class):
+                self.assertEqual(len(native), count)
+                for name, shape in fixture.items():
+                    self.assertEqual(native[name], shape, name)
+                # ComfyUI picks the variant from the block count and decoder width.
+                self.assertEqual(model_detection.detect_unet_config(state, ''),
+                                 {'image_model': 'direct3d_v3', 'depth': depth, 'decoder_channels': channels})
+                self.assertEqual(type(model_detection.model_config_from_unet(state, '')).__name__, comfy_class)
+            main, modulation = official_layers(depth, 2)
+            for prefix in ('', 'model.diffusion_model.'):
+                with self.subTest(variant=comfy_class, prefix=prefix):
+                    shapes = {prefix + k: v for k, v in native.items()}
+                    architecture, int8 = selected(shapes, FORMAT_INT8)
+                    self.assertEqual(architecture, 'direct3d_v3')
+                    self.assertEqual(int8, {prefix + k for k in main | modulation})
+                    self.assertEqual(len(int8), official)
+                    self.assertEqual(selected(shapes)[1], {prefix + k for k in main})
 
     def test_converted_model_loads_and_runs_natively(self):
         ops, utils = load_comfy_cpu()
         from comfy import model_detection
-        g = torch.Generator().manual_seed(3)
-        base = self.model(ops.disable_weight_init)
-        state = {name: (torch.ones_like(value) if 'norm' in name and name.endswith('weight')
-                        else torch.randn(value.shape, generator=g) * .03) for name, value in base.state_dict().items()}
-        base.load_state_dict(state, strict=True)
-        # A 4^3 grid of occupied patches, so regular and shifted windows both split the tokens.
-        coords = torch.cartesian_prod(*[torch.arange(4)] * 3)
-        context = torch.randn(2, 5, 256, generator=g)
-        context[1] = 0  # the uncond row takes the context-free branch
-        inputs = dict(x=torch.randn(2, 64, len(coords), 1, generator=g), timestep=torch.tensor([500., 500.]),
-                      context=context, direct3d_coords=coords, direct3d_coord_counts=[len(coords)],
-                      direct3d_resolution=16)
-        x0 = lambda model: inputs['x'] - .5 * model(**inputs)  # undo the velocity, which is dominated by x
-        with torch.inference_mode():
-            expected = x0(base)
-        self.assertLess(float(expected.abs().max()), 1)  # the model clamps x0; a saturated one would hide errors
-        main, modulation = official_layers(3, 1)
-        for fmt, names, limit in (('int8-convrot', main | modulation, .05), ('w4a8', main, .3)):
-            with self.subTest(format=fmt):
-                layers, result, metadata = self.convert(state, fmt)
-                self.assertEqual(set(layers), names)
-                if fmt == 'int8-convrot':
-                    self.assertEqual(layers, dict.fromkeys(names, CONVROT))
-                for key, value in state.items():
-                    if key.removesuffix('.weight') not in layers:
-                        self.assertEqual(result[key].dtype, value.dtype, key)
-                        self.assertTrue(torch.equal(result[key], value), key)
-                self.assertEqual(model_detection.detect_unet_config(result, ''), {'image_model': 'direct3d_v3'})
-                result, _ = utils.convert_old_quants(result, metadata=metadata)
-                native = self.model(ops.mixed_precision_ops(compute_dtype=torch.float32))
-                native.load_state_dict(result, strict=True)
-                with torch.inference_mode():
-                    actual = x0(native)
-                for row in range(2):
-                    error = float((actual[row] - expected[row]).norm() / expected[row].norm())
-                    self.assertLess(error, limit)
+        # V3's odd depth and 8 decoder channels, and V3-1.1's 4 channels with an even depth,
+        # where block 0's skip output is unused.
+        for depth, channels in ((3, 8), (4, 4)):
+            g = torch.Generator().manual_seed(3)
+            base = self.model(ops.disable_weight_init, depth, channels)
+            state = {name: (torch.ones_like(value) if 'norm' in name and name.endswith('weight')
+                            else torch.randn(value.shape, generator=g) * .03) for name, value in base.state_dict().items()}
+            base.load_state_dict(state, strict=True)
+            # A 4^3 grid of occupied patches, so regular and shifted windows both split the tokens.
+            coords = torch.cartesian_prod(*[torch.arange(4)] * 3)
+            context = torch.randn(2, 5, 256, generator=g)
+            context[1] = 0  # the uncond row takes the context-free branch
+            inputs = dict(x=torch.randn(2, 64, len(coords), 1, generator=g), timestep=torch.tensor([500., 500.]),
+                          context=context, direct3d_coords=coords, direct3d_coord_counts=[len(coords)],
+                          direct3d_resolution=16)
+            x0 = lambda model: inputs['x'] - .5 * model(**inputs)  # undo the velocity, which is dominated by x
+            with torch.inference_mode():
+                expected = x0(base)
+            self.assertLess(float(expected.abs().max()), 1)  # the model clamps x0; a saturated one would hide errors
+            main, modulation = official_layers(depth, 1)
+            for fmt, names, limit in (('int8-convrot', main | modulation, .05), ('w4a8', main, .3)):
+                with self.subTest(depth=depth, decoder_channels=channels, format=fmt):
+                    layers, result, metadata = self.convert(state, fmt, f'depth{depth}-c{channels}')
+                    self.assertEqual(set(layers), names)
+                    if fmt == 'int8-convrot':
+                        self.assertEqual(layers, dict.fromkeys(names, CONVROT))
+                    for key, value in state.items():
+                        if key.removesuffix('.weight') not in layers:
+                            self.assertEqual(result[key].dtype, value.dtype, key)
+                            self.assertTrue(torch.equal(result[key], value), key)
+                    self.assertEqual(model_detection.detect_unet_config(result, ''),
+                                     {'image_model': 'direct3d_v3', 'depth': depth, 'decoder_channels': channels})
+                    result, _ = utils.convert_old_quants(result, metadata=metadata)
+                    native = self.model(ops.mixed_precision_ops(compute_dtype=torch.float32), depth, channels)
+                    native.load_state_dict(result, strict=True)
+                    with torch.inference_mode():
+                        actual = x0(native)
+                    for row in range(2):
+                        error = float((actual[row] - expected[row]).norm() / expected[row].norm())
+                        self.assertLess(error, limit)
 
 
 if __name__ == '__main__':
