@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `direct3d_v3` now also covers Direct3D-V3-1.1 (ComfyUI `Direct3DV3_1_1`: 22 blocks,
+  4 decoder channels). INT8 ConvRot selects the same 264 linears as the official
+  Comfy-Org 1.1 files; other formats select 242. V3 selection is unchanged.
 - Add the `fastpan2` family for FastPAN2 (ComfyUI `PAN2` with the VSA gate
   `to_gate_compress`). INT8 ConvRot selects the same 572 linears as the official
   Comfy-Org file: joint attention including the gate and both feed-forwards; the
