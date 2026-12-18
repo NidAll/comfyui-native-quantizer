@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.3.0rc4
 
 - Direct3D-V3 detection now refuses a file whose `skip_linear` projections are
   missing or not on the blocks after the middle one, and reports the block count,

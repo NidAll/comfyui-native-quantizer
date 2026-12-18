@@ -28,8 +28,8 @@ skipping native execution. These commands do not start services or fetch models.
 | Recovery | Source/option/calibration identity, partial writes, corruption and rejected resume journal preservation |
 | Distributions | Source archive/extracted-source wheel contents, license/resources/privacy, lazy imports and installed conversion/verification outside the checkout |
 
-The 2.3.0rc3 MSE source is validated locally in Python 3.12 with PyTorch 2.11.0 and
-comfy-kitchen 0.2.37. The configured CI matrix covers Python 3.12 and 3.13; its
+The 2.3.0rc4 source is validated locally in Python 3.12 with PyTorch 2.11.0,
+comfy-kitchen 0.2.44 and ComfyUI 0.48 (CPU, consumer and CUDA checks). The configured CI matrix covers Python 3.12 and 3.13; its
 status must be checked for each pushed commit. Local results do not establish a
 fresh Python 3.13 or hosted-CI result for an unpushed change.
 
