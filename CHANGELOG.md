@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 2.3.0
+
+First stable 2.3 release. It includes everything from the release candidates below. Tensor
+data is unchanged from 2.3.0rc4 on the tested files; unfinished jobs from a release
+candidate do not resume. Changes since 2.3.0rc4:
 
 Robustness:
 
