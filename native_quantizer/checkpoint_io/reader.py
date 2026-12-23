@@ -258,15 +258,31 @@ def discover_checkpoint(input_path: str, trust_pickle: bool = False,
         "recognized as a pickle checkpoint")
 
 
+def _hub_blobs_folder(folder: Path) -> Optional[Path]:
+    """Blob store of the Hugging Face cache repository that contains a snapshot folder."""
+    for parent in (folder, *folder.parents):
+        repository = parent.parent.parent
+        if parent.parent.name == "snapshots" and repository.name.startswith("models--"):
+            return repository / "blobs"
+    return None
+
+
 def _resolve_under(base: Path, relative: str) -> Path:
-    """Resolve an untrusted index path and require it to stay below base."""
+    """Resolve an untrusted index path and require it to stay below base.
+
+    One layout may leave it: Hugging Face cache snapshots hold links to files in
+    their own repository's ``blobs`` folder. The index still has to name a path
+    inside the snapshot, and the link has to end directly in that folder.
+    """
     rel = Path(relative)
     if rel.is_absolute():
         raise InputError(f"absolute shard path is not allowed: {relative!r}")
     root = base.resolve()
     try:
         resolved = (root / rel).resolve(strict=True)
-        resolved.relative_to(root)
+        blobs = _hub_blobs_folder(root) if ".." not in rel.parts else None
+        if blobs is None or resolved.parent != blobs.resolve():
+            resolved.relative_to(root)
     except (OSError, ValueError) as e:
         raise InputError(
             f"shard path escapes model directory or is missing: {relative!r}") from e

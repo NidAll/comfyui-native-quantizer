@@ -114,7 +114,8 @@ require a whole-layer budget and fail the preflight if it is too small.
 The budget excludes mmap pages, Python/framework overhead and allocator caches.
 
 The seed and search order are fixed. Repeated conversions on the same backend,
-precision and budget are deterministic. Matrix multiplication rounding can
+precision and budget are deterministic. A resume that uses `--allow-budget-change`
+mixes budgets and is outside that promise. Matrix multiplication rounding can
 vary with row-chunk shape or device; cross-budget/device bit identity is not
 promised. Native `--rotation-backend butterfly` retains its existing fixed
 elementwise reduction option. Resume identities bind the optimizer revision,

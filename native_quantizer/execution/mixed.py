@@ -45,6 +45,9 @@ from native_quantizer.planning.types import ConversionPlan, DecisionKind, Tensor
 from native_quantizer.utils import human_bytes, json_dumps
 
 
+JOURNAL_INTERVAL_SECONDS = 30
+
+
 class _SimulatedCrash(Exception):
     """Test-only hook: simulated interruption for resume-state self-tests."""
 
@@ -63,7 +66,8 @@ class ConversionEngine:
         self.state = ConversionState(
             plan_hash=_plan_hash(info, plan, args, self.input_hashes),
             output=final_path, tmp=tmp_path,
-            fmt=plan.fmt)
+            fmt=plan.fmt, max_memory=args.max_memory)
+        self.previous_budget: Optional[int] = None
         self.writer: Optional[SafetensorsStreamWriter] = None
         self.metrics: Dict[str, TensorMetrics] = {}
         self._journal_writable = False
@@ -97,9 +101,9 @@ class ConversionEngine:
                     or not isinstance(st.entries, dict)
                     or type(st.done) is not bool
                     or any(value is not None and type(value) is not int
-                           for value in (st.temp_device, st.temp_inode))
+                           for value in (st.temp_device, st.temp_inode, st.max_memory))
                     or any(value is not None and value < 0
-                           for value in (st.temp_device, st.temp_inode))):
+                           for value in (st.temp_device, st.temp_inode, st.max_memory))):
                 raise OutputError("resume state has invalid field types")
             for name, record in st.entries.items():
                 if (not isinstance(name, str) or not name
@@ -121,9 +125,20 @@ class ConversionEngine:
                 f"resume state version {st.version} is unsupported; remove it and "
                 "start a fresh conversion")
         if st.plan_hash != self.state.plan_hash:
-            raise OutputError(
-                "resume state does not match the current conversion parameters "
-                "(input files, format, options changed). Remove the state file to start fresh.")
+            # Finished layers stay valid under another budget: it only sets how many
+            # rows are encoded at once. Everything else must still match exactly.
+            if (st.max_memory in (None, self.state.max_memory)
+                    or st.plan_hash != _plan_hash(self.info, self.plan, self.args, self.input_hashes,
+                                                  max_memory=st.max_memory)):
+                raise OutputError(
+                    "resume state does not match the current conversion parameters "
+                    "(input files, format, options changed). Remove the state file to start fresh.")
+            if not getattr(self.args, "allow_budget_change", False):
+                raise OutputError(
+                    "resume state was written with --max-memory "
+                    f"{human_bytes(st.max_memory)}, this run uses {human_bytes(self.state.max_memory)}; "
+                    "nothing else differs. Add --allow-budget-change to continue with the new budget "
+                    "(channel scales of the remaining layers may differ by rounding), or use the old budget.")
         if st.fmt != self.plan.fmt or os.path.abspath(st.output) != os.path.abspath(self.final_path):
             raise OutputError("resume state mismatch (output/format changed)")
         if os.path.abspath(st.tmp) != os.path.abspath(self.tmp_path):
@@ -131,6 +146,11 @@ class ConversionEngine:
         if not os.path.exists(st.tmp) and not os.path.exists(self.final_path):
             raise OutputError(
                 f"resume data missing: neither {st.tmp} nor {self.final_path} exists")
+        if st.plan_hash != self.state.plan_hash:
+            self.previous_budget = st.max_memory
+            log().warning("continuing a job started with --max-memory %s under %s",
+                          human_bytes(st.max_memory), human_bytes(self.state.max_memory))
+            st.plan_hash, st.max_memory = self.state.plan_hash, self.state.max_memory
         self.state = st
         return True
 
@@ -279,7 +299,7 @@ class ConversionEngine:
             self.save_state()
 
         total = len(self.plan.decisions)
-        t0 = time.time()
+        t0 = last_save = time.time()
         done = 0
         for d in self.plan.decisions:
             done += 1
@@ -335,8 +355,11 @@ class ConversionEngine:
 
             if getattr(self, "_crash_after", None) is not None and done >= self._crash_after:
                 raise _SimulatedCrash(f"simulated interruption after {done} tensors")
-            if done == 1 or done % 10 == 0 or done == total:
+            # The time limit bounds what a killed process can lose on slow layers.
+            if (done == 1 or done % 10 == 0 or done == total
+                    or time.time() - last_save >= JOURNAL_INTERVAL_SECONDS):
                 self.save_state()
+                last_save = time.time()
                 elapsed = time.time() - t0
                 rate = done / max(elapsed, 1e-9)
                 log().info("progress %d/%d tensors (%.1f/s)", done, total, rate)

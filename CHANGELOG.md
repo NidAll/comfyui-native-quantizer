@@ -1,5 +1,41 @@
 # Changelog
 
+## Unreleased
+
+Robustness:
+
+- `--verify-output` compares the recorded payload hash for every W3A8 to W6A8 and mixed
+  file. It used to skip W4A8 and mixed files, so a flipped bit could pass. A planned
+  output without its hash now fails; files from other tools are reported as unrecorded.
+- Native formats (INT8, W4A4, FP8, NVFP4, MXFP8) are decoded from disk by independent
+  decoders and compared with the source before publication: a representative set by
+  default, every layer with `--validate`.
+- Publishing works on drives without hard links (exFAT, many network shares) and still
+  never replaces a file that appears meanwhile. The output folder is tested before work starts.
+- Memory and disk limits are checked while planning, so `--dry-run` reports them. NVFP4
+  and MXFP8 name the `--max-memory` they need. The native formats ask for about the size
+  of the output instead of three times the input, and W3A8 to W6A8 and mixed runs, which
+  had no check, ask for twice the output.
+- Running out of memory ends with a clear message, a smaller budget to try and a
+  `completion` event. W3A8 to W6A8 and mixed runs save their journal first.
+- `--allow-budget-change` lets `--resume` continue under another `--max-memory`. The
+  output records both budgets. Without the flag a changed budget is still refused.
+- Ctrl-C, SIGTERM and SIGHUP keep every finished layer of a resumable run and remove
+  temporary folders. The journal is also saved every 30 seconds.
+- Sharded models in the Hugging Face cache are accepted. Index entries may link to files
+  in their own repository's `blobs` folder; other links outside the model stay refused.
+
+Performance, with byte-identical tensors on the tested fixtures:
+
+- Mixed planning rejects candidates that are clearly above the layer gate from 256 sampled
+  rows. Accepted candidates are always measured in full. Estimates are marked in reports.
+  On a GPU this applies only to layers too large to encode in one pass within
+  `--max-memory`; for smaller ones sampling costs more than it saves.
+  Accepted encodings are kept for the final write, within an eighth of the memory budget,
+  for every profile; only `adaptive` did this before.
+- W4A8 code assignment uses precomputed decision boundaries.
+- Native formats write their payload once instead of three times, planned formats twice.
+
 ## 2.3.0rc4
 
 - Direct3D-V3 detection now refuses a file whose `skip_linear` projections are

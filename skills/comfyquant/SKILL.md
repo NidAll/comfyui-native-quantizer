@@ -94,8 +94,8 @@ On failure, read the message and change one thing:
 
 | Problem | Try |
 | --- | --- |
-| GPU out of memory | Smaller `--max-memory`, then `--device cpu` |
-| Not enough disk space | Another drive for `--output`; some formats need 3× the input size |
+| GPU out of memory | The smaller `--max-memory` named in the message, then `--device cpu`. For `w3a8` to `w6a8` and `mixed`, add `--resume --allow-budget-change` to keep finished layers |
+| Not enough disk space | Another drive for `--output`; `--dry-run` prints the space needed |
 | Interrupted `w3a8` to `w6a8` or `mixed` run | The same command with `--resume` |
 | Error gate refused the file | A less aggressive format or `--optimizer mse`; do not just raise the gate |
 

@@ -320,7 +320,8 @@ def render_text_report(report: Dict[str, Any]) -> str:
                     err = c.get("act_rel_l2")
                     if err is None:
                         err = c.get("weight_rel_l2")
-                    err_txt = f"err={err:.4f}" if err is not None else ""
+                    estimate = "~" if c.get("error_estimated_from_rows") else ""
+                    err_txt = f"err={estimate}{err:.4f}" if err is not None else ""
                     if c.get("eligible"):
                         parts.append(f"{fmt}({c.get('bytes')}B {err_txt})")
                     else:

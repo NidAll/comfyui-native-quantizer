@@ -26,14 +26,15 @@ from native_quantizer.calibration import apply_nonfinite_policy, load_calibratio
 from native_quantizer.checkpoint_io.fingerprints import hash_checkpoint_files
 from native_quantizer.checkpoint_io.reader import CheckpointReader, RawSafetensorsFile, discover_checkpoint
 from native_quantizer.checkpoint_io.types import CheckpointInfo
-from native_quantizer.checkpoint_io.writer import republish_with_metadata
-from native_quantizer.codecs.bounded import _quant_work_bytes
+from native_quantizer.checkpoint_io.writer import republish_with_metadata, rewrite_metadata_in_place
+from native_quantizer.codecs.bounded import MIN_CHUNK_MEMORY, _chunk_rows_for_budget, _quant_work_bytes
 from native_quantizer.errors import (
     CalibrationError,
     CompressionGateError,
     InputError,
     OutputError,
     PolicyError,
+    ResourceLimitError,
     RuntimeCompatibilityError,
     UnknownArchitectureError,
     UnsupportedArchitectureError,
@@ -42,13 +43,15 @@ from native_quantizer.errors import (
 from native_quantizer.execution.mixed import ConversionEngine
 from native_quantizer.execution.native import convert_native
 from native_quantizer.files import (
-    BackgroundDigest,
     _atomic_write_json,
     _fsync_parent,
     _publish_output,
     _remove_temp_path,
     _same_path,
+    check_free_space,
+    check_publish_directory,
     sha256_file,
+    sha256_file_and_payload,
     sha256_safetensors_payload,
 )
 from native_quantizer.formats import FORMAT_TO_KITCHEN_LAYOUT, NATIVE_FORMATS, PLANNED_FORMATS, WIDTH_FORMATS
@@ -265,6 +268,40 @@ class _PlannedConversion:
 
 def run_conversion(options: ConversionOptions, env: EnvironmentInfo,
                    argument_error: Optional[Callable[[str], None]] = None) -> int:
+    try:
+        return _run_conversion(options, env, argument_error)
+    except Exception as exc:
+        if not is_out_of_memory(exc):
+            raise
+        raise ResourceLimitError(_out_of_memory_advice(options)) from exc
+
+
+def is_out_of_memory(exc: BaseException) -> bool:
+    """PyTorch raises plain RuntimeError for CPU allocation failures, so match its text too."""
+    if isinstance(exc, (MemoryError, torch.cuda.OutOfMemoryError)):
+        return True
+    text = str(exc).lower()
+    return isinstance(exc, RuntimeError) and any(
+        phrase in text for phrase in ("out of memory", "can't allocate memory", "not enough memory"))
+
+
+def _out_of_memory_advice(options: ConversionOptions) -> str:
+    budget = options.max_memory if isinstance(options.max_memory, int) else parse_size(options.max_memory)
+    smaller = f"{max(MIN_CHUNK_MEMORY, budget // 2) >> 20}M"
+    advice = f"out of memory with --max-memory {human_bytes(budget)}"
+    if budget <= MIN_CHUNK_MEMORY:
+        return (f"{advice}, already the smallest useful budget; close other programs, or use --device cpu "
+                "if the GPU was full")
+    advice += f"; retry with --max-memory {smaller}, or --device cpu if the GPU was full"
+    if options.output and options.format not in NATIVE_FORMATS and os.path.exists(
+            os.path.abspath(options.output) + ".state.json"):
+        advice += (". Finished layers are saved: with a smaller budget, add --resume "
+                   "--allow-budget-change to continue from them")
+    return advice
+
+
+def _run_conversion(options: ConversionOptions, env: EnvironmentInfo,
+                    argument_error: Optional[Callable[[str], None]]) -> int:
     args = dataclasses.replace(options)
     optimization = OptimizationConfig.from_options(args)
     if argument_error is None:
@@ -294,11 +331,15 @@ def run_conversion(options: ConversionOptions, env: EnvironmentInfo,
     if args.output is None:
         argument_error("--output is required")
     paths = _prepare_output_paths(args, info)
+    writes = not (args.dry_run or args.metadata_only)
+    if writes:
+        check_publish_directory(os.path.dirname(paths.final))
     planned = _plan_conversion(run, fmt, effective_runtime)
     if args.metadata_only:
         return _write_metadata_only(run, planned)
     if args.dry_run:
         return _print_dry_run(run, planned, paths)
+    check_free_space(os.path.dirname(paths.final), _planned_disk_bytes(planned.plan, paths), "this conversion")
     input_hashes = _run_engine(run, planned.plan, paths)
     return _validate_and_publish(run, planned, paths, input_hashes)
 
@@ -829,6 +870,11 @@ def _build_plan(run: _Conversion, fmt: str, decisions: List[TensorDecision],
         if _quant_work_bytes(info.by_name(d.name), d.format, run.optimization) > run.args.max_memory
     }
     plan.metadata_quant = build_quant_metadata(info, plan)
+    for d in plan.quantized_layers():
+        if d.name in plan.chunked_layers:
+            # Raises now, before any output exists, if one row cannot fit the budget.
+            n, k = info.by_name(d.name).shape
+            _chunk_rows_for_budget(k, n, run.args.max_memory, d.format, run.optimization)
     return plan
 
 
@@ -913,25 +959,47 @@ def _print_summary(run: _Conversion, planned: _PlannedConversion, out_path: str,
 def _print_dry_run(run: _Conversion, planned: _PlannedConversion, paths: _OutputPaths) -> int:
     run.write_report(planned.plan, None, {}, {}, {}, "", planned.quant_rows)
     _print_summary(run, planned, paths.final, planned.plan.total_out_bytes, None, dry_run=True)
+    print("Disk space needed in the output folder: up to "
+          f"{human_bytes(_planned_disk_bytes(planned.plan, paths))}")
     return 0
 
 
 # ---- execution, validation and publication phases ----
+
+def _planned_disk_bytes(plan: ConversionPlan, paths: _OutputPaths) -> int:
+    """The staged file and its validated copy exist together; a resumed job owns part of the first."""
+    present = 0
+    for path in (paths.tmp, paths.staged):
+        with contextlib.suppress(OSError):
+            status = os.stat(path, follow_symlinks=False)
+            # Staged files are preallocated, so count blocks that really exist.
+            present += min(status.st_size, getattr(status, "st_blocks", 0) * 512)
+    return max(0, 2 * (plan.total_out_bytes + (4 << 20)) - present)
+
 
 def _run_engine(run: _Conversion, plan: ConversionPlan, paths: _OutputPaths) -> Dict[str, str]:
     events.emit("phase", phase="conversion")
     engine = ConversionEngine(run.info, plan, run.args, paths.state, paths.tmp, paths.staged)
     try:
         engine.run()
-    except Exception:
+    except BaseException as exc:  # an interrupt must keep finished layers too
         try:
             engine.save_state()
         finally:
             engine.close()
-        log().error("conversion failed; journal %s at %s",
-                    'saved' if engine._journal_writable else 'left unchanged', paths.state)
+        interrupted = not isinstance(exc, Exception)
+        log().error("conversion %s; journal %s at %s%s",
+                    'interrupted' if interrupted else 'failed',
+                    'saved' if engine._journal_writable else 'left unchanged', paths.state,
+                    '; repeat the command with --resume to continue'
+                    if interrupted and engine._journal_writable else '')
         raise
     engine.close()
+    if engine.previous_budget is not None:
+        run.warnings.append(
+            f"resumed under another memory budget: {human_bytes(engine.previous_budget)}, then "
+            f"{human_bytes(run.args.max_memory)}; channel scales may differ by rounding from a "
+            "single-budget conversion")
     return engine.input_hashes
 
 
@@ -941,7 +1009,10 @@ def _validate_and_publish(run: _Conversion, planned: _PlannedConversion, paths: 
     qm_meta = _candidate_metadata(run, planned, input_hashes, tensor_payload_sha,
                                   {"status": "pending"})
     log().info("building validation copy at %s", paths.validation)
-    republish_with_metadata(paths.staged, paths.validation, qm_meta, planned.plan.output_entries)
+    # A whole-file size limit counts header padding too, so leave none there.
+    spare = 0 if run.args._max_output_bytes is not None else _validation_record_space(run, planned.plan)
+    republish_with_metadata(paths.staged, paths.validation, qm_meta, planned.plan.output_entries,
+                            **({"spare": spare} if spare else {}))
 
     events.emit("phase", phase="validation")
     validator = Validator(run.info, planned.plan, paths.validation, run.args, run.env)
@@ -962,16 +1033,17 @@ def _validate_and_publish(run: _Conversion, planned: _PlannedConversion, paths: 
     # requested output (including an existing --overwrite target).
     qm_meta = _candidate_metadata(run, planned, input_hashes, tensor_payload_sha,
                                   _embedded_validation(summary))
-    republish_with_metadata(paths.staged, paths.validation, qm_meta, planned.plan.output_entries)
+    if not rewrite_metadata_in_place(paths.validation, qm_meta, planned.plan.output_entries):
+        _remove_temp_path(paths.validation)
+        republish_with_metadata(paths.staged, paths.validation, qm_meta, planned.plan.output_entries)
 
-    # The publication digest reads the same private candidate as the payload
-    # re-check, so both run concurrently.
-    output_digest = BackgroundDigest(sha256_file, paths.validation)
-    final_ok = _check_final_candidate(paths.validation, summary)
+    # One read of the finished candidate gives the published digest and proves
+    # that the payload still matches the hash embedded in its own header.
+    output_sha, final_payload_sha = sha256_file_and_payload(paths.validation)
+    final_ok = _check_final_candidate(paths.validation, summary, final_payload_sha)
     events.emit("validation", ok=final_ok and not summary.get("n_failed", 0),
                 checks=len(summary.get("checks", [])))
     if not final_ok:
-        output_digest.cancel()
         return _reject_candidate(
             run, planned, paths, summary, input_hashes,
             "final checkpoint candidate failed integrity checks; requested output "
@@ -979,12 +1051,10 @@ def _validate_and_publish(run: _Conversion, planned: _PlannedConversion, paths: 
 
     args = run.args
     if args._max_output_bytes is not None and os.path.getsize(paths.validation) > args._max_output_bytes:
-        output_digest.cancel()
         raise CompressionGateError(
             f'whole-file compression gate failed: {os.path.getsize(paths.validation)} bytes exceeds '
             f'{args._max_output_bytes}; metadata and protected tensors are included; output was not replaced')
     events.emit("phase", phase="publication")
-    output_sha = output_digest.result()
     _publish_output(paths.validation, paths.final,
                     overwrite=bool(args.overwrite),
                     expected_identity=paths.expected_identity)
@@ -1031,14 +1101,18 @@ def _embedded_validation(summary: Dict[str, Any]) -> Dict[str, Any]:
     return embedded_summary
 
 
-def _check_final_candidate(validation_path: str, summary: Dict[str, Any]) -> bool:
+def _validation_record_space(run: _Conversion, plan: ConversionPlan) -> int:
+    """Header room for the validation record, which holds a line per decoded layer."""
+    return (16 << 10) + 512 * (plan.n_quantized if run.args.validate else 24)
+
+
+def _check_final_candidate(validation_path: str, summary: Dict[str, Any], payload_sha: str) -> bool:
     final_ok = False
     try:
         with RawSafetensorsFile(validation_path) as final_raw:
             final_meta = final_raw.metadata
         final_ext = json.loads(final_meta[METADATA_KEY_EXT])
-        final_ok = (final_ext.get("output", {}).get("tensor_data_sha256") ==
-                    sha256_safetensors_payload(validation_path))
+        final_ok = final_ext.get("output", {}).get("tensor_data_sha256") == payload_sha
         summary.setdefault("checks", []).append({
             "name": "final-publication", "status": "passed" if final_ok else "failed",
             "detail": "final file reopens; embedded tensor payload hash matches"

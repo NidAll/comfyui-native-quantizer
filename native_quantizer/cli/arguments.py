@@ -185,6 +185,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
                    help="stream the conversion with bounded memory (always enabled)")
     p.add_argument("--resume", action="store_true",
                    help="resume an interrupted conversion from its state file")
+    p.add_argument("--allow-budget-change", action="store_true",
+                   help="with --resume: continue a job that was started with another "
+                        "--max-memory; every other option must still match")
     p.add_argument("--overwrite", action="store_true",
                    help="allow replacing an existing output file")
     p.add_argument("--dry-run", action="store_true",

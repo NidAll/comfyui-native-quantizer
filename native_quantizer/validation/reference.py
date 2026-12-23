@@ -87,3 +87,82 @@ def reference_decode_width(tensors, fmt, group_size=16, convrot_groupsize=256):
     validate_width_tensors(tensors, fmt, group_size, convrot_groupsize)
     rotated = decode_width_runtime_weight(tensors, fmt, group_size).float() * tensors["_s_channel"].float()[:, None]
     return _reference_rotate(rotated, convrot_groupsize)
+
+
+def _minifloat_table(exponent_bits: int, mantissa_bits: int, bias: int, ieee: bool) -> torch.Tensor:
+    """Every value of a signed 8-bit float, built from its bit fields in Python.
+
+    ``ieee`` formats (E5M2) reserve the top exponent for Inf and NaN. E4M3FN
+    reserves only S.1111.111. No PyTorch FP8 conversion is involved."""
+    values = []
+    top = (1 << exponent_bits) - 1
+    ones = (1 << mantissa_bits) - 1
+    for byte in range(256):
+        sign = -1.0 if byte & 0x80 else 1.0
+        exponent = (byte >> mantissa_bits) & top
+        mantissa = byte & ones
+        if exponent == top and (ieee or mantissa == ones):
+            magnitude = math.inf if ieee and mantissa == 0 else math.nan
+        elif exponent == 0:
+            magnitude = mantissa * 2.0 ** (1 - bias - mantissa_bits)
+        else:
+            magnitude = (1 + mantissa / (1 << mantissa_bits)) * 2.0 ** (exponent - bias)
+        values.append(sign * magnitude)
+    return torch.tensor(values, dtype=torch.float32)
+
+
+def _reference_bytes(tensor: torch.Tensor) -> torch.Tensor:
+    return tensor.contiguous().view(torch.uint8).to(torch.int64)
+
+
+def reference_decode_fp8(q: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
+    """Independent FP8 decode: table lookup of the stored byte times one scale."""
+    if q.dtype == torch.float8_e4m3fn:
+        table = _minifloat_table(4, 3, 7, False)
+    elif q.dtype == torch.float8_e5m2:
+        table = _minifloat_table(5, 2, 15, True)
+    else:
+        raise TypeError(f"unsupported FP8 storage {q.dtype}")
+    return table[_reference_bytes(q)] * scale.float().reshape(())
+
+
+def _reference_block_scales(stored: torch.Tensor, r0: int, r1: int, blocks: int) -> torch.Tensor:
+    """Row slice of a block-linear scale plane as raw bytes, one per logical block.
+
+    Scales sit in 512-byte GOBs covering 128 rows by 4 block columns. Inside a
+    GOB the byte order follows cuBLAS: rows modulo 32 step by 16 bytes, the
+    remaining quarter of the row index by 4, then the block column."""
+    rows = torch.arange(r0, r1).unsqueeze(1)
+    cols = torch.arange(blocks).unsqueeze(0)
+    gobs_per_row = (blocks + 3) // 4
+    within = rows % 128
+    index = (((rows // 128) * gobs_per_row + cols // 4) * 512
+             + (within % 32) * 16 + (within // 32) * 4 + cols % 4)
+    return _reference_bytes(stored).reshape(-1)[index]
+
+
+def reference_decode_nvfp4(packed: torch.Tensor, block_scales: torch.Tensor,
+                           tensor_scale: torch.Tensor, first_row: int = 0) -> torch.Tensor:
+    """Independent NVFP4 decode of consecutive rows starting at ``first_row``.
+
+    High nibble is the even column. Each E2M1 code is scaled by its 16-wide
+    block's E4M3 scale and the tensor scale. ``block_scales`` is the whole
+    stored plane because its rows are interleaved."""
+    e2m1 = torch.tensor([0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0,
+                         -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0])
+    n, half = packed.shape
+    byte = _reference_bytes(packed)
+    values = torch.stack((e2m1[byte >> 4], e2m1[byte & 0xF]), dim=-1).reshape(n, -1, 16)
+    scales = _minifloat_table(4, 3, 7, False)[
+        _reference_block_scales(block_scales, first_row, first_row + n, half // 8)]
+    return (values * (scales * tensor_scale.float().reshape(())).unsqueeze(-1)).reshape(n, half * 2)
+
+
+def reference_decode_mxfp8(q: torch.Tensor, block_scales: torch.Tensor,
+                           first_row: int = 0) -> torch.Tensor:
+    """Independent MXFP8 decode: E4M3 values times a power-of-two E8M0 scale per 32-wide block."""
+    n, k = q.shape
+    values = _minifloat_table(4, 3, 7, False)[_reference_bytes(q)].reshape(n, -1, 32)
+    exponents = _reference_block_scales(block_scales, first_row, first_row + n, k // 32) - 127
+    scales = torch.ldexp(torch.ones(exponents.shape), exponents.to(torch.int32))
+    return (values * scales.unsqueeze(-1)).reshape(n, k)

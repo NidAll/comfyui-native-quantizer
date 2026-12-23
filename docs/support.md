@@ -55,7 +55,8 @@ Current checks and commands are in [validation](release-validation.md).
 Unevaluated combinations remain experimental. Reconstruction gates measure
 weight or sampled activation error; they do not guarantee perceptual quality.
 
-W3A8 to W6A8 and mixed resume only matching jobs. Other formats restart atomically.
+W3A8 to W6A8 and mixed resume only matching jobs; `--allow-budget-change` lets the
+memory budget differ. Other formats restart atomically.
 Original dimensions are preserved. Odd-row fallback and graph limitations are
 covered in [W6A8](w6a8.md). Working-memory budgets do not describe total process
 memory or inference residency.

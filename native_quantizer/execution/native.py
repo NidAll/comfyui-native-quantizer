@@ -3,17 +3,16 @@
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import importlib.util
 import math
 import os
-import shutil
 import stat
 import sys
 import tempfile
 import time
 import torch
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from native_quantizer import events
@@ -24,7 +23,7 @@ from native_quantizer.calibration import load_calibration
 from native_quantizer.checkpoint_io.fingerprints import _portable_hash_manifest, hash_checkpoint_files
 from native_quantizer.checkpoint_io.reader import CheckpointReader
 from native_quantizer.checkpoint_io.types import CheckpointInfo, TensorMeta
-from native_quantizer.checkpoint_io.writer import NativeSpool, _native_copy
+from native_quantizer.checkpoint_io.writer import NativeSpool, _native_copy, encode_safetensors_header
 from native_quantizer.codecs.bounded import _native_rows
 from native_quantizer.codecs.native import _native_encode
 from native_quantizer.codecs.w4a4 import _pick_w4a4_convrot_group, w4a4_weight_is_quantizable
@@ -38,7 +37,14 @@ from native_quantizer.errors import (
     UsageError,
     ValidationError,
 )
-from native_quantizer.files import BackgroundDigest, _atomic_write_json, _fsync_parent, _publish_output
+from native_quantizer.files import (
+    BackgroundDigest,
+    _atomic_write_json,
+    _fsync_parent,
+    _publish_output,
+    check_free_space,
+    check_publish_directory,
+)
 from native_quantizer.formats import NATIVE_ENGINE_REVISION, NATIVE_FORMATS, NATIVE_UNSUPPORTED_OPTIONS, NativeFormat
 from native_quantizer.identity import (
     COMPONENT_TEXT_ENCODER,
@@ -60,7 +66,10 @@ from native_quantizer.runtime.capabilities import warn_native_gpu
 from native_quantizer.runtime.conversion import conversion_device
 from native_quantizer.runtime.kitchen import _native_kitchen
 from native_quantizer.utils import human_bytes, json_dumps
-from native_quantizer.validation.native import verify_native_output
+from native_quantizer.validation.native import verify_native_output, verify_native_reconstruction
+
+
+TEMP_PREFIX = '.comfy-quant-'
 
 
 @dataclass
@@ -74,10 +83,18 @@ class _NativeRun:
     calibration: Any
     reference: Optional[Dict[str, Any]]
     gate: float
-    spool: NativeSpool
-    tmp: str
     layers: Dict[str, Any] = field(default_factory=dict)
     metrics: Dict[str, Any] = field(default_factory=dict)
+    passthrough: Dict[str, torch.dtype] = field(default_factory=dict)
+    spool: Any = None
+
+
+@dataclass(frozen=True)
+class _LayerEncoding:
+    """How one planned layer is encoded; known before any tensor is read."""
+    spec: NativeFormat
+    convrot: int
+    reference: Optional[Dict[str, Any]]
 
 
 def convert_native(info: CheckpointInfo, detection: DetectionResult, args: Any) -> int:
@@ -87,29 +104,31 @@ def convert_native(info: CheckpointInfo, detection: DetectionResult, args: Any) 
     decisions, reference, reference_identity = _select_native_layers(info, detection, args, spec)
     kitchen = _native_kitchen(spec) if spec.kitchen_class and not args.dry_run else None
     planned = _announce_native_plan(info, detection, decisions, spec)
+    gate = args.error_threshold if args.error_threshold is not None else detection.policy.max_rel_l2
+    run = _NativeRun(args, spec, device, kitchen, optimization, None, reference, gate)
+    _check_memory_budget(run, info, decisions)
+    disk_bytes = _native_disk_bytes(run, info, decisions)
+    print(f'Disk space needed in the output folder: up to {human_bytes(disk_bytes)}')
     if args.dry_run:
         for d in decisions:
             print(f'{d.kind.value if spec.algorithm else "cast"}: {d.name}: {d.reason}')
         return 0
     if spec.algorithm and not planned:
         raise PolicyError('no eligible linears; inspect the model and supply a matching architecture policy')
-    calibration = None
     if optimization.enabled and args.calibration_source:
-        calibration = load_calibration(args.calibration_source, info, args.calibration_samples,
-                                       args.calibration_cache, args.max_memory)
+        run.calibration = load_calibration(args.calibration_source, info, args.calibration_samples,
+                                           args.calibration_cache, args.max_memory)
     if optimization.enabled:
-        check_optimization_calibration(optimization, calibration, decisions, args.require_calibration)
-    out, identity = _prepare_native_output(args, info)
-    gate = args.error_threshold if args.error_threshold is not None else detection.policy.max_rel_l2
+        check_optimization_calibration(optimization, run.calibration, decisions, args.require_calibration)
+    out, identity = _prepare_native_output(args, disk_bytes)
     started = time.monotonic()
     events.emit('phase', phase='conversion')
     initial_identity = _source_identity(info)
     # Provenance hashing overlaps encoding; the identity check before publication
     # still rejects any source change made while either was reading.
     source_digest = BackgroundDigest(hash_checkpoint_files, info)
-    with tempfile.TemporaryDirectory(prefix='.comfy-quant-', dir=os.path.dirname(out)) as tmp:
-        run = _NativeRun(args, spec, device, kitchen, optimization, calibration, reference, gate,
-                         NativeSpool(tmp), tmp)
+    with tempfile.TemporaryDirectory(prefix=TEMP_PREFIX, dir=os.path.dirname(out)) as tmp:
+        run.spool = NativeSpool(tmp, _native_header_space(run, info, detection, decisions, reference_identity))
         try:
             with CheckpointReader(info) as reader, torch.inference_mode():
                 for number, d in enumerate(decisions, 1):
@@ -121,12 +140,13 @@ def convert_native(info: CheckpointInfo, detection: DetectionResult, args: Any) 
                                 total=len(decisions), tensor=m.name,
                                 rate=number / max(time.monotonic() - started, 1e-9))
             _check_native_gates(run, info, decisions)
+            _append_inline_configs(run, detection)
             metadata = _native_metadata(run, info, detection, decisions, reference_identity,
-                                        source_digest.result())
-            check = _publish_native(run, info, metadata, out, identity, initial_identity)
+                                        source_digest.result(), run.spool.digest.hexdigest())
+            check = _publish_native(run, info, metadata, tmp, out, identity, initial_identity)
         finally:
             source_digest.cancel()
-            run.spool.file.close()
+            run.spool.close()
     result = {'output': out, 'format': spec.cli, 'quantized_layers': len(run.layers),
               'input_bytes': info.total_bytes, 'output_bytes': os.path.getsize(out),
               'seconds': time.monotonic() - started, 'validation': check, 'layers': run.metrics,
@@ -135,8 +155,10 @@ def convert_native(info: CheckpointInfo, detection: DetectionResult, args: Any) 
         _atomic_write_json(args.report, result)
     events.emit('artifact', path=out, bytes=result['output_bytes'],
                 quantized=len(run.layers))
+    decoded = check['reconstruction']['decoded_layers']
     print(f'Saved {out}\n{len(run.layers)} quantized layers; {human_bytes(result["output_bytes"])}; '
-          f'{result["seconds"]:.1f}s. Payload/metadata verified; runtime inference untested.')
+          f'{result["seconds"]:.1f}s. Payload and metadata verified; {decoded} of {len(run.layers)} '
+          'quantized layers decoded from the file and compared with the source; runtime inference untested.')
     return 0
 
 
@@ -236,7 +258,68 @@ def _announce_native_plan(info: CheckpointInfo, detection: DetectionResult,
     return planned
 
 
-def _prepare_native_output(args: Any, info: CheckpointInfo) -> Tuple[str, Optional[Tuple[int, int]]]:
+def _layer_encoding(run: _NativeRun, m: TensorMeta, d: TensorDecision) -> _LayerEncoding:
+    layer_spec = NATIVE_FORMATS['int8'] if _is_token_embedding(d) else run.spec
+    reference = run.reference['layers'][d.layer] if run.reference else None
+    if reference is not None:
+        layer_spec = NATIVE_FORMATS['int8-convrot' if reference.get('convrot') else 'int8']
+        return _LayerEncoding(layer_spec, reference.get('convrot_groupsize', 0), reference)
+    convrot = (_pick_w4a4_convrot_group(m.shape[1]) if layer_spec.algorithm == FORMAT_W4A4
+               else (run.args.int8_convrot_groupsize or 256) if layer_spec.cli == 'int8-convrot' else 0)
+    return _LayerEncoding(layer_spec, convrot, None)
+
+
+def _row_budget(run: _NativeRun, encoding: _LayerEncoding) -> int:
+    matrix = encoding.convrot and run.args.rotation_backend == 'matrix'
+    return run.args.max_memory - (encoding.convrot ** 2 * 4 if matrix else 0)
+
+
+def _check_memory_budget(run: _NativeRun, info: CheckpointInfo, decisions: List[TensorDecision]) -> None:
+    """Check every planned layer against --max-memory before reading or writing anything."""
+    if run.spec.algorithm is None:
+        return
+    budget = run.args.max_memory
+    # Encoding always works on FP32 copies, so the need follows the element
+    # count, whatever precision the source is stored in.
+    per_element = 256 if run.optimization.enabled else 96
+    limit = ' (limited by free GPU memory; --device cpu avoids that limit)' if run.device.type == 'cuda' else ''
+    whole = []
+    for d in decisions:
+        if d.kind != DecisionKind.QUANTIZE:
+            continue
+        m = info.by_name(d.name)
+        encoding = _layer_encoding(run, m, d)
+        if encoding.spec.kitchen_class:
+            whole.append((math.prod(m.shape) * per_element, m.name))
+        elif _row_budget(run, encoding) < m.shape[1] * per_element:
+            raise UsageError(f'{m.name}: rotation and row workspace exceed the {human_bytes(budget)} budget{limit}; '
+                             'increase --max-memory or use --rotation-backend butterfly')
+    over = [item for item in whole if item[0] > budget]
+    if over:
+        needed, name = max(over)
+        megabytes = -(-needed // (1 << 20))
+        raise UsageError(f'{name}: swizzled {run.spec.cli} packing needs a whole-layer budget of about '
+                         f'{human_bytes(needed)} and the budget is {human_bytes(budget)}{limit}; {len(over)} of '
+                         f'{len(whole)} layers exceed it. Use --max-memory {megabytes}M or more, or choose INT8, FP8 or W4A4')
+
+
+def _native_disk_bytes(run: _NativeRun, info: CheckpointInfo, decisions: List[TensorDecision]) -> int:
+    """Upper bound for the candidate. A layer that fails its gate keeps source precision."""
+    total = 4 << 20  # header and filesystem rounding
+    cast = _native_output_dtype(run)
+    for d in decisions:
+        m = info.by_name(d.name)
+        kept = math.prod(m.shape) * max(m.dtype.itemsize, cast.itemsize if cast and m.dtype in FLOAT_DTYPES else 0)
+        quantized = 0
+        if run.spec.algorithm and d.kind == DecisionKind.QUANTIZE:
+            rows, elements = m.shape[0], math.prod(m.shape)
+            # One byte per weight plus scales: FP32 per row, or a byte per 16 weights in padded blocks.
+            quantized = elements + 4 * rows + (rows + 127) * (m.shape[1] // 16 + 4)
+        total += max(kept, quantized)
+    return total
+
+
+def _prepare_native_output(args: Any, disk_bytes: int) -> Tuple[str, Optional[Tuple[int, int]]]:
     out = os.path.abspath(args.output)
     parent = os.path.dirname(out)
     os.makedirs(parent, exist_ok=True)
@@ -246,10 +329,21 @@ def _prepare_native_output(args: Any, info: CheckpointInfo) -> Tuple[str, Option
         if not stat.S_ISREG(st.st_mode) or not args.overwrite:
             raise OutputError('output exists or is not a regular file; choose another path or use --overwrite')
         identity = (st.st_dev, st.st_ino)
-    # Two output copies plus one layer of fragments; conservative space preflight.
-    if shutil.disk_usage(parent).free < max(1 << 20, info.total_bytes * 3):
-        raise OutputError('insufficient temporary disk space (need up to 3x input bytes)')
+    check_publish_directory(parent)
+    check_free_space(parent, disk_bytes, 'this conversion')
+    _warn_leftover_folders(parent)
     return out, identity
+
+
+def _warn_leftover_folders(parent: str) -> None:
+    """A killed process cannot clean up. Report its files; another run may own them."""
+    for folder in sorted(Path(parent).glob(TEMP_PREFIX + '*')):
+        with contextlib.suppress(OSError):
+            size = sum(item.stat().st_size for item in folder.iterdir()) if folder.is_dir() else 0
+            if size:
+                log().warning('%s holds %s from an interrupted or running conversion; '
+                              'delete it if no other conversion is using this folder',
+                              folder, human_bytes(size))
 
 
 def _source_identity(info: CheckpointInfo) -> Dict[str, Tuple[int, ...]]:
@@ -269,6 +363,7 @@ def _convert_native_tensor(run: _NativeRun, reader: CheckpointReader, m: TensorM
         if m.dtype not in FLOAT_DTYPES:
             dtype = m.dtype
         _native_copy(reader, m, run.spool, dtype, run.args.max_memory)
+        run.passthrough[m.name] = dtype
 
 
 def _native_output_dtype(run: _NativeRun) -> Optional[torch.dtype]:
@@ -279,60 +374,46 @@ def _native_output_dtype(run: _NativeRun) -> Optional[torch.dtype]:
 
 def _quantize_native_layer(run: _NativeRun, reader: CheckpointReader, m: TensorMeta,
                            d: TensorDecision) -> bool:
-    """Encode one layer into fragments; spool it if the gate accepts, else report a keep."""
-    args, spec, optimization = run.args, run.spec, run.optimization
-    layer_spec = NATIVE_FORMATS['int8'] if _is_token_embedding(d) else spec
-    reference_conf = run.reference['layers'][d.layer] if run.reference else None
-    if reference_conf is not None:
-        layer_spec = NATIVE_FORMATS['int8-convrot' if reference_conf.get('convrot') else 'int8']
-    with contextlib.ExitStack() as stack:
-        convrot = (_pick_w4a4_convrot_group(m.shape[1]) if layer_spec.algorithm == FORMAT_W4A4
-                   else (args.int8_convrot_groupsize or 256) if layer_spec.cli == 'int8-convrot' else 0)
-        if reference_conf is not None:
-            convrot = reference_conf.get('convrot_groupsize', 0)
-        scale, finite = _tensor_scale(run, reader, m)
-        kitchen_work = max(m.nbytes * 48, math.prod(m.shape) * 256 if optimization.enabled else 0)
-        if run.kitchen and kitchen_work > args.max_memory:
-            raise UsageError(f'{m.name}: swizzled {spec.cli} packing needs a whole-layer '
-                             f'budget of about {human_bytes(kitchen_work)}; '
-                             'increase --max-memory or use INT8/FP8/W4A4')
-        row_budget = args.max_memory - (convrot * convrot * 4 if convrot and args.rotation_backend == 'matrix' else 0)
-        if row_budget < m.shape[1] * (256 if optimization.enabled else 96):
-            raise UsageError('rotation and row workspace exceed budget; increase --max-memory or use --rotation-backend butterfly')
-        activations = layer_activations(run.calibration, m.name)
-        if optimization.enabled and layer_spec.cli.startswith('fp8-') and finite:
-            from native_quantizer.codecs.optimization import tensor_scale_search
-            dtype = torch.float8_e4m3fn if layer_spec.cli == 'fp8-e4m3' else torch.float8_e5m2
-            scale = tensor_scale_search(
-                lambda: _native_rows(reader, m, row_budget, run.device, optimization),
-                scale, dtype, optimization, activations)
-        chunks = ([reader.read_tensor(m.name).to(device=run.device, dtype=torch.float32, copy=True)] if run.kitchen else
-                  _native_rows(reader, m, row_budget, run.device, optimization)) if finite else ()
-        fragments, fragment_meta, finite, error = _encode_rows(
-            run, stack, m, chunks, layer_spec, scale, convrot, activations, finite)
-        if not finite and args.nonfinite_policy == 'error':
-            raise InputError(f'{m.name}: source contains NaN/Inf')
-        accepted = finite and error <= run.gate
-        run.metrics[m.name] = {'relative_l2': error if finite else None,
-                               'optimization_objective': ('activation' if activations is not None and optimization.objective != 'weight' else 'weight') if optimization.enabled else None,
-                               'accepted': accepted,
-                               'reason': 'quality gate passed' if accepted else
-                                         ('nonfinite source' if not finite else 'weight error exceeds gate')}
-        if not accepted:
-            if run.reference is not None:
-                raise QualityGateError(f'{m.name}: reference layer failed quality gate; no file published')
-            d.kind = DecisionKind.KEEP_PRECISION
-            log().warning('%s retained at source precision: %s', m.name, run.metrics[m.name]['reason'])
-            return False
-        if scale is not None and spec.cli.startswith('fp8-'):
-            fragment = stack.enter_context(tempfile.TemporaryFile(dir=run.tmp))
-            fragment.write(tensor_to_bytes(scale))
-            fragments['_scale'] = fragment
-            fragment_meta['_scale'] = (torch.float32, ())
-        for suffix, fragment in fragments.items():
-            dt, shape = fragment_meta[suffix]
-            run.spool.append(m.name + suffix, dt, shape, fragment)
-        run.layers[d.layer] = _layer_config(run, layer_spec, convrot, reference_conf)
+    """Encode one layer into the spool; roll it back and report a keep if the gate rejects it."""
+    args, spec, optimization, spool = run.args, run.spec, run.optimization, run.spool
+    encoding = _layer_encoding(run, m, d)
+    layer_spec = encoding.spec
+    scale, finite = _tensor_scale(run, reader, m)
+    row_budget = _row_budget(run, encoding)
+    activations = layer_activations(run.calibration, m.name)
+    if optimization.enabled and layer_spec.cli.startswith('fp8-') and finite:
+        from native_quantizer.codecs.optimization import tensor_scale_search
+        dtype = torch.float8_e4m3fn if layer_spec.cli == 'fp8-e4m3' else torch.float8_e5m2
+        scale = tensor_scale_search(
+            lambda: _native_rows(reader, m, row_budget, run.device, optimization),
+            scale, dtype, optimization, activations)
+    chunks = ([reader.read_tensor(m.name).to(device=run.device, dtype=torch.float32, copy=True)]
+              if layer_spec.kitchen_class else
+              _native_rows(reader, m, row_budget, run.device, optimization)) if finite else ()
+    mark = spool.mark()
+    scales, tensor_meta, finite, error = _encode_rows(run, m, chunks, encoding, scale, activations, finite)
+    if not finite and args.nonfinite_policy == 'error':
+        raise InputError(f'{m.name}: source contains NaN/Inf')
+    accepted = finite and error <= run.gate
+    run.metrics[m.name] = {'relative_l2': error if finite else None,
+                           'optimization_objective': ('activation' if activations is not None and optimization.objective != 'weight' else 'weight') if optimization.enabled else None,
+                           'accepted': accepted,
+                           'reason': 'quality gate passed' if accepted else
+                                     ('nonfinite source' if not finite else 'weight error exceeds gate')}
+    if not accepted:
+        if run.reference is not None:
+            raise QualityGateError(f'{m.name}: reference layer failed quality gate; no file published')
+        spool.rollback(mark)
+        d.kind = DecisionKind.KEEP_PRECISION
+        log().warning('%s retained at source precision: %s', m.name, run.metrics[m.name]['reason'])
+        return False
+    if scale is not None and spec.cli.startswith('fp8-'):
+        scales['_scale'] = [tensor_to_bytes(scale)]
+        tensor_meta['_scale'] = (torch.float32, ())
+    spool.commit(m.name, *tensor_meta[''], mark[0])
+    for suffix, parts in scales.items():
+        spool.append_chunks(m.name + suffix, *tensor_meta[suffix], parts)
+    run.layers[d.layer] = _layer_config(run, encoding)
     return True
 
 
@@ -355,20 +436,23 @@ def _tensor_scale(run: _NativeRun, reader: CheckpointReader,
     return torch.tensor(max(maximum / denominator, 1e-30), device=run.device), finite
 
 
-def _encode_rows(run: _NativeRun, stack: contextlib.ExitStack, m: TensorMeta, chunks: Any,
-                 layer_spec: NativeFormat, scale: Optional[torch.Tensor], convrot: int,
-                 activations: Any, finite: bool) -> Tuple[Dict[str, Any], Dict[str, Tuple[torch.dtype, Tuple[int, ...]]], bool, float]:
-    """Encode row chunks into per-suffix fragments and return the relative L2 error."""
-    fragments: Dict[str, Any] = {}
-    fragment_meta: Dict[str, Tuple[torch.dtype, Tuple[int, ...]]] = {}
+def _encode_rows(run: _NativeRun, m: TensorMeta, chunks: Any, encoding: _LayerEncoding,
+                 scale: Optional[torch.Tensor], activations: Any, finite: bool,
+                 ) -> Tuple[Dict[str, List[bytes]], Dict[str, Tuple[torch.dtype, Tuple[int, ...]]], bool, float]:
+    """Stream encoded weights into the spool; return their scales and the relative L2 error.
+
+    Scales follow the weight in the file, so they wait in memory. They hold a few
+    bytes per row, or at most a sixteenth of a layer that is in memory anyway."""
+    scales: Dict[str, List[bytes]] = {}
+    tensor_meta: Dict[str, Tuple[torch.dtype, Tuple[int, ...]]] = {}
     squared_error, squared_weight = 0.0, 0.0
     for row in chunks:
         if not bool(torch.isfinite(row).all()):
             finite = False
             break
         w = row
-        payload, reconstructed = _native_encode(w, layer_spec, scale, convrot, run.kitchen, run.args.rotation_backend,
-                                                run.optimization, activations)
+        payload, reconstructed = _native_encode(w, encoding.spec, scale, encoding.convrot, run.kitchen,
+                                                run.args.rotation_backend, run.optimization, activations)
         reconstructed_finite, error_sum, weight_sum = torch.stack((
             torch.isfinite(reconstructed).all().to(torch.float64),
             (w - reconstructed).double().square().sum(),
@@ -381,23 +465,24 @@ def _encode_rows(run: _NativeRun, stack: contextlib.ExitStack, m: TensorMeta, ch
             # E8M0 scales are stored as bytes, as expected by ComfyUI's dtype view.
             if str(tensor.dtype) == 'torch.float8_e8m0fnu':
                 tensor = tensor.view(torch.uint8)
-            if suffix not in fragments:
-                fragments[suffix] = stack.enter_context(tempfile.TemporaryFile(dir=run.tmp))
-                fragment_meta[suffix] = (tensor.dtype, tuple(tensor.shape))
+            if suffix not in tensor_meta:
+                tensor_meta[suffix] = (tensor.dtype, tuple(tensor.shape))
             else:
-                dt, shape = fragment_meta[suffix]
+                dt, shape = tensor_meta[suffix]
                 if dt != tensor.dtype or shape[1:] != tuple(tensor.shape[1:]):
                     raise OutputError('backend returned inconsistent row-chunk layout')
-                fragment_meta[suffix] = (dt, (shape[0] + tensor.shape[0], *shape[1:]))
-            fragments[suffix].write(tensor_to_bytes(tensor))
+                tensor_meta[suffix] = (dt, (shape[0] + tensor.shape[0], *shape[1:]))
+            if suffix == '':
+                run.spool.write(tensor_to_bytes(tensor))
+            else:
+                scales.setdefault(suffix, []).append(tensor_to_bytes(tensor))
         del w, payload, reconstructed, row
     error = math.sqrt(squared_error / max(squared_weight, 1e-300))
-    return fragments, fragment_meta, finite, error
+    return scales, tensor_meta, finite, error
 
 
-def _layer_config(run: _NativeRun, layer_spec: NativeFormat, convrot: int,
-                  reference_conf: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    args = run.args
+def _layer_config(run: _NativeRun, encoding: _LayerEncoding) -> Dict[str, Any]:
+    args, layer_spec, convrot, reference_conf = run.args, encoding.spec, encoding.convrot, encoding.reference
     conf: Dict[str, Any] = {'format': layer_spec.algorithm}
     if layer_spec.algorithm == FORMAT_W4A4:
         conf.update(convrot_groupsize=convrot, quant_group_size=64,
@@ -425,17 +510,44 @@ def _check_native_gates(run: _NativeRun, info: CheckpointInfo, decisions: List[T
         raise CompressionGateError(f'accepted candidate byte fraction {fraction:.3f} < {threshold}')
 
 
+def _append_inline_configs(run: _NativeRun, detection: DetectionResult) -> None:
+    if inline_quant_metadata(run.layers, detection.policy):
+        for layer, conf in run.layers.items():
+            data = json_dumps(conf).encode('utf-8')
+            run.spool.append_chunks(f'{layer}.{LAYER_CONF_KEY}', torch.uint8, (len(data),), [data])
+
+
+def _native_header_space(run: _NativeRun, info: CheckpointInfo, detection: DetectionResult,
+                         decisions: List[TensorDecision], reference_identity: Any) -> int:
+    """Room for the largest header this plan can produce, so the payload is written once.
+
+    Builds the header with stand-ins of maximum width for what is not known yet:
+    measured errors, hashes and data offsets. A wrong estimate costs one extra
+    copy in ``publish_candidate``, never a wrong file."""
+    draft = replace(run, layers={}, metrics={})
+    header: Dict[str, Any] = {}
+    entry = {'dtype': 'F8_E4M3FN', 'shape': [10 ** 7] * 2, 'data_offsets': [10 ** 13] * 2}
+    for d in decisions:
+        m = info.by_name(d.name)
+        header[m.name] = {**entry, 'shape': list(m.shape)}
+        if run.spec.algorithm and d.kind == DecisionKind.QUANTIZE:
+            draft.layers[d.layer] = _layer_config(run, _layer_encoding(run, m, d))
+            draft.metrics[m.name] = {'relative_l2': 1.2345678901234567e-100, 'optimization_objective': 'activation',
+                                     'accepted': False, 'reason': 'weight error exceeds gate'}
+            header.update(dict.fromkeys((m.name + '_scale', m.name + '_scale_2',
+                                         f'{d.layer}.{LAYER_CONF_KEY}'), entry))
+    header['__metadata__'] = _native_metadata(draft, info, detection, decisions, reference_identity,
+                                              dict.fromkeys(info.files, '0' * 64), '0' * 64)
+    return len(encode_safetensors_header(header, 'output metadata exceeds safetensors header limit'))
+
+
 def _native_metadata(run: _NativeRun, info: CheckpointInfo, detection: DetectionResult,
                      decisions: List[TensorDecision], reference_identity: Any,
-                     source_hashes: Dict[str, str]) -> Dict[str, str]:
-    """Append inline layer configs, then build header metadata bound to the spooled payload."""
+                     source_hashes: Dict[str, str], payload_sha256: str) -> Dict[str, str]:
+    """Header metadata bound to the payload by its hash."""
     args, spec, layers = run.args, run.spec, run.layers
     metadata = dict(info.metadata)
     metadata.pop(METADATA_KEY_EXT, None)
-    if inline_quant_metadata(layers, detection.policy):
-        for layer, conf in layers.items():
-            data = json_dumps(conf).encode('utf-8')
-            run.spool.append_chunks(f'{layer}.{LAYER_CONF_KEY}', torch.uint8, (len(data),), [data])
     metadata['_quantization_metadata'] = json_dumps(serialized_quant_metadata({'layers': layers}, detection.policy))
     provenance = {'engine': NATIVE_ENGINE_REVISION, 'converter_version': get_converter_version(),
                   'optimization': {**run.optimization.to_dict(), 'calibration_digest': calibration_digest(run.calibration)},
@@ -458,29 +570,31 @@ def _native_metadata(run: _NativeRun, info: CheckpointInfo, detection: Detection
                   'offloading': 'ComfyUI controls residency and transfers; no offload scheduler is embedded'}
     if detection.classifier_info.get('variant'):
         provenance['model_variant'] = detection.classifier_info['variant']
-    spool_file = run.spool.file
-    spool_file.flush()
-    spool_file.seek(0)
-    digest = hashlib.sha256()
-    while chunk := spool_file.read(1 << 20):
-        digest.update(chunk)
-    provenance['payload_sha256'] = digest.hexdigest()
+    provenance['payload_sha256'] = payload_sha256
     metadata['comfy_quantizer'] = json_dumps(provenance)
     return metadata
 
 
-def _publish_native(run: _NativeRun, info: CheckpointInfo, metadata: Dict[str, str], out: str,
+def _publish_native(run: _NativeRun, info: CheckpointInfo, metadata: Dict[str, str], tmp: str, out: str,
                     identity: Optional[Tuple[int, int]], initial_identity: Dict[str, Any]) -> Dict[str, Any]:
-    candidate = os.path.join(run.tmp, 'candidate.safetensors')
+    candidate = os.path.join(tmp, 'candidate.safetensors')
     run.spool.publish_candidate(candidate, metadata)
     events.emit('phase', phase='validation')
     check = verify_native_output(candidate)
+    if check['ok']:
+        with CheckpointReader(info) as reader, torch.inference_mode():
+            check['reconstruction'] = verify_native_reconstruction(
+                candidate, reader, run.passthrough, run.metrics, full=bool(run.args.validate),
+                seed=run.args.seed, max_memory=run.args.max_memory)
+        check['errors'] += check['reconstruction'].pop('errors')
+        check['ok'] = check['reconstruction']['ok']
     events.emit('validation', ok=check['ok'],
-                checks=1, errors=check['errors'][:5])
-    if not check['ok']:
-        raise ValidationError('; '.join(check['errors']))
+                checks=1 + ('reconstruction' in check), errors=check['errors'][:5])
+    # A changed source also fails the comparison above, so name that cause first.
     if _source_identity(info) != initial_identity:
         raise InputError('source files changed during conversion; refusing to publish')
+    if not check['ok']:
+        raise ValidationError('; '.join(check['errors'][:20]))
     events.emit('phase', phase='publication')
     _publish_output(candidate, out, overwrite=run.args.overwrite, expected_identity=identity)
     _fsync_parent(out)

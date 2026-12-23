@@ -1,19 +1,38 @@
-"""Native payload, scale and metadata integrity checks."""
+"""Native payload, scale, metadata and stored-weight reconstruction checks."""
 
 from __future__ import annotations
 
 import json
+import math
+import numpy as np
 import torch
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Mapping
 
 from native_quantizer.architectures.policies import TEXT_TOKEN_EMBEDDING
-from native_quantizer.checkpoint_io.reader import RawSafetensorsFile
+from native_quantizer.checkpoint_io.reader import CheckpointReader, RawSafetensorsFile
 from native_quantizer.errors import InputError, UsageError
 from native_quantizer.optimization import read_optimization_metadata
 from native_quantizer.files import sha256_safetensors_payload
 from native_quantizer.formats import NATIVE_FORMATS
-from native_quantizer.identity import FORMAT_INT8, FORMAT_W4A4
+from native_quantizer.identity import FORMAT_INT8, FORMAT_W4A4, LAYER_CONF_KEY
 from native_quantizer.metadata import read_quant_metadata
+from native_quantizer.validation.contracts import representative_layers
+from native_quantizer.validation.reference import (
+    reference_decode_fp8,
+    reference_decode_int8,
+    reference_decode_mxfp8,
+    reference_decode_nvfp4,
+    reference_decode_w4a4,
+)
+
+# The reference decoders repeat the encoder's arithmetic by another route, on
+# another device in the CUDA case. Rounding moves relL2 by far less than this;
+# misplaced rows, blocks or scales move it by orders of magnitude more.
+RECONSTRUCTION_ABS_TOLERANCE = 1e-4
+RECONSTRUCTION_REL_TOLERANCE = 0.01
+
+DECODE_BYTES_PER_ELEMENT = 96
+MAX_DECODE_ELEMENTS = 1 << 22
 
 
 def verify_native_output(path: str) -> Dict[str, Any]:
@@ -115,3 +134,113 @@ def verify_native_output(path: str) -> Dict[str, Any]:
         except (KeyError, ValueError, TypeError, AttributeError, InputError, UsageError) as exc:
             errors.append(str(exc))
     return {'ok': not errors, 'errors': errors, 'runtime_verified': False}
+
+
+def verify_native_reconstruction(path: str, reader: CheckpointReader, passthrough: Mapping[str, torch.dtype],
+                                 metrics: Mapping[str, Mapping[str, Any]], *, full: bool, seed: int,
+                                 max_memory: int) -> Dict[str, Any]:
+    """Decode the written candidate and compare it with the source checkpoint.
+
+    The encoder measures quality from tensors still in memory. This reads the
+    file instead, using decoders that share no code with the encoders, so a
+    payload written in the wrong order cannot be published with a good score.
+    ``full`` covers every quantized layer and compares all other tensor bytes;
+    otherwise the 16 largest layers and 8 seeded picks are decoded.
+    ``passthrough`` maps each unquantized tensor to its expected output dtype."""
+    errors: List[str] = []
+    info = reader.info
+    worst = {'layer': None, 'relative_l2': 0.0}
+    compared = 0
+    with RawSafetensorsFile(path) as raw:
+        layers = read_quant_metadata(path)['layers']
+        errors += _inventory_errors(raw, info, layers, passthrough)
+        chosen = list(layers) if full else representative_layers(
+            list(layers), lambda layer: info.by_name(layer + '.weight').nbytes, seed)
+        if not errors:
+            for layer in chosen:
+                recorded = (metrics.get(layer + '.weight') or {}).get('relative_l2')
+                stored = _stored_relative_l2(raw, reader, layer + '.weight', layers[layer], max_memory)
+                if stored > worst['relative_l2']:
+                    worst = {'layer': layer, 'relative_l2': stored}
+                if recorded is None or not math.isfinite(stored) or abs(stored - recorded) > max(
+                        RECONSTRUCTION_ABS_TOLERANCE, RECONSTRUCTION_REL_TOLERANCE * recorded):
+                    errors.append(f'{layer}: stored weights decode to relL2 {stored:.6g}, '
+                                  f'but the encoder measured {recorded if recorded is None else format(recorded, ".6g")}')
+            if full:
+                for name, dtype in passthrough.items():
+                    compared += 1
+                    if not _same_tensor(raw, reader, name, dtype, max_memory):
+                        errors.append(f'{name}: stored values differ from the source tensor')
+    return {'ok': not errors, 'errors': errors, 'mode': 'full' if full else 'representative',
+            'decoded_layers': len(chosen), 'quantized_layers': len(layers),
+            'compared_passthrough_tensors': compared, 'worst': worst}
+
+
+def _inventory_errors(raw: RawSafetensorsFile, info: Any, layers: Mapping[str, Any],
+                      passthrough: Mapping[str, torch.dtype]) -> List[str]:
+    errors = []
+    expected = set(passthrough)
+    for name, dtype in passthrough.items():
+        entry = raw.entries.get(name)
+        if entry is None or entry[0] != dtype or tuple(entry[1]) != tuple(info.by_name(name).shape):
+            errors.append(f'{name}: missing from the output, or stored with another dtype or shape')
+    for layer, conf in layers.items():
+        weight = layer + '.weight'
+        if info.by_name(weight) is None:
+            errors.append(f'{layer}: quantized layer has no source weight')
+        expected |= {weight, weight + '_scale', f'{layer}.{LAYER_CONF_KEY}'}
+        if conf['format'] == 'nvfp4':
+            expected.add(weight + '_scale_2')
+    extra = sorted(set(raw.entries) - expected)
+    absent = [m.name for m in info.tensors if m.name not in raw.entries]
+    if extra:
+        errors.append(f'unexpected output tensors: {extra[:5]}')
+    if absent:
+        errors.append(f'source tensors missing from the output: {absent[:5]}')
+    return errors
+
+
+def _stored_relative_l2(raw: RawSafetensorsFile, reader: CheckpointReader, name: str,
+                        conf: Mapping[str, Any], max_memory: int) -> float:
+    source = reader.read_tensor(name)
+    stored, scale = raw.read_tensor(name), raw.read_tensor(name + '_scale')
+    tensor_scale = raw.read_tensor(name + '_scale_2') if conf['format'] == 'nvfp4' else None
+    n, k = source.shape
+    rows = max(1, min(MAX_DECODE_ELEMENTS, max_memory // DECODE_BYTES_PER_ELEMENT) // max(k, 1))
+    error_sum = weight_sum = 0.0
+    for r0 in range(0, n, rows):
+        part = slice(r0, min(n, r0 + rows))
+        decoded = _reference_decode(stored[part], scale, tensor_scale, conf, part)
+        original = source[part].float()
+        weight_sum += original.double().square().sum().item()
+        error_sum += (original - decoded).double().square().sum().item()
+    return math.sqrt(error_sum / max(weight_sum, 1e-300))
+
+
+def _reference_decode(stored: torch.Tensor, scale: torch.Tensor, tensor_scale: Any,
+                      conf: Mapping[str, Any], part: slice) -> torch.Tensor:
+    fmt = conf['format']
+    if fmt == FORMAT_INT8:
+        return reference_decode_int8(stored, scale[part],
+                                     convrot_groupsize=conf.get('convrot_groupsize') if conf.get('convrot') else None)
+    if fmt == FORMAT_W4A4:
+        return reference_decode_w4a4(stored, scale[part], conf['convrot_groupsize'])
+    if fmt == 'nvfp4':
+        return reference_decode_nvfp4(stored, scale, tensor_scale, part.start)
+    if fmt == 'mxfp8':
+        return reference_decode_mxfp8(stored, scale, part.start)
+    return reference_decode_fp8(stored, scale)
+
+
+def _same_tensor(raw: RawSafetensorsFile, reader: CheckpointReader, name: str,
+                 dtype: torch.dtype, max_memory: int) -> bool:
+    if reader.info.by_name(name).dtype == dtype:
+        stored, source = raw.read_bytes(name), reader.read_bytes(name)
+        step = 1 << 24
+        return len(stored) == len(source) and all(
+            np.array_equal(np.frombuffer(stored[at:at + step], np.uint8), np.frombuffer(source[at:at + step], np.uint8))
+            for at in range(0, len(stored), step))
+    stored, source = raw.read_tensor(name).reshape(-1), reader.read_tensor(name).reshape(-1)
+    step = max(1, min(MAX_DECODE_ELEMENTS, max_memory // DECODE_BYTES_PER_ELEMENT))
+    return all(torch.equal(stored[at:at + step].view(torch.uint8), source[at:at + step].to(dtype).view(torch.uint8))
+               for at in range(0, source.numel(), step))

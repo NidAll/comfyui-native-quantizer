@@ -60,6 +60,7 @@ class ConversionOptions:
     max_memory: str | int = '2G'
     streaming: bool = True
     resume: bool = False
+    allow_budget_change: bool = False
     overwrite: bool = False
     dry_run: bool = False
     inspect: bool = False
@@ -122,6 +123,8 @@ def validate_conversion_options(args) -> None:
         raise UsageError(f'unknown conversion format {args.format!r}')
     if args.resume and args.overwrite:
         raise UsageError("--resume and --overwrite are mutually exclusive")
+    if args.allow_budget_change and not args.resume:
+        raise UsageError("--allow-budget-change applies to --resume")
     if args.enable_w6a8 and args.format != "mixed":
         raise UsageError("--enable-w6a8 requires --format mixed")
     if args.enable_int8_convrot and args.format != 'mixed':

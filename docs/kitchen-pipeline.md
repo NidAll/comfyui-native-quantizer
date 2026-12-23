@@ -11,6 +11,12 @@ normalization, embeddings and unsupported tensors. The mixed planner evaluates
 weight reconstruction and, when supplied, recorded activation output error,
 including activation quantization. Optional [MSE optimization](mse-optimization.md)
 optimizes candidate payloads before these quality gates and format selection.
+Without recorded activations, a candidate in a layer of 1,024 or more rows is first
+tried on 256 rows drawn by energy. It is dropped if its error is above the layer gate
+with a one-in-a-billion chance of a mistake; the report then shows an estimate (`~`).
+Every other candidate is measured on the full layer, so sampling cannot weaken a gate.
+On a GPU only layers too large to encode in one pass within `--max-memory` are tried
+this way; smaller ones encode faster than they can be sampled.
 
 The planner satisfies quality and compression constraints, then uses available
 storage headroom to improve estimated execution cost without increasing error.

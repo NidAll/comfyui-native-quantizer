@@ -6,6 +6,7 @@ import contextlib
 import hashlib
 import json
 import os
+import shutil
 import stat
 import struct
 import tempfile
@@ -15,6 +16,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Sequence, Tuple
 
 from native_quantizer.errors import InputError, OutputError
+from native_quantizer.utils import human_bytes
 
 # Hashing and file reads release the GIL, so a few threads overlap independent
 # digests without changing any result.
@@ -128,20 +130,123 @@ def sha256_safetensors_payload(path: str, chunk: int = 1 << 22) -> str:
     return h.hexdigest()
 
 
+def sha256_file_and_payload(path: str, chunk: int = 1 << 22,
+                            cancel: Optional[threading.Event] = None) -> Tuple[str, str]:
+    """Full-file and tensor-data digests from one read of a safetensors file.
+
+    Equal to ``sha256_file`` and ``sha256_safetensors_payload``. The second
+    digest runs beside the first, so the file is read once.
+    """
+    whole, payload = hashlib.sha256(), hashlib.sha256()
+    with open(path, "rb") as f, ThreadPoolExecutor(1) as pool:
+        head = f.read(8)
+        if len(head) != 8:
+            raise InputError(f"{path}: truncated safetensors header")
+        header_len = struct.unpack("<Q", head)[0]
+        if header_len > os.fstat(f.fileno()).st_size - 8:
+            raise InputError(f"{path}: safetensors header exceeds file size")
+        whole.update(head)
+        remaining = header_len
+        while remaining:
+            data = f.read(min(chunk, remaining))
+            if not data:
+                raise InputError(f"{path}: truncated safetensors header")
+            whole.update(data)
+            remaining -= len(data)
+        while True:
+            if cancel is not None and cancel.is_set():
+                raise HashCancelled(path)
+            data = f.read(chunk)
+            if not data:
+                break
+            pending = pool.submit(payload.update, data)
+            whole.update(data)
+            pending.result()
+    return whole.hexdigest(), payload.hexdigest()
+
+
+def check_publish_directory(directory: str) -> None:
+    """Fail before any work if a folder cannot create, rename and remove files."""
+    try:
+        fd, probe = tempfile.mkstemp(prefix=".comfy-quant-probe-", dir=directory)
+    except OSError as exc:
+        raise OutputError(f"cannot create files in the output folder {directory}: {exc}") from None
+    os.close(fd)
+    renamed = probe + ".renamed"
+    try:
+        os.replace(probe, renamed)
+        os.unlink(renamed)
+    except OSError as exc:
+        for path in (probe, renamed):
+            with contextlib.suppress(OSError):
+                os.unlink(path)
+        raise OutputError(
+            f"the output folder {directory} does not allow renaming or removing files, "
+            f"which publication needs: {exc}") from None
+
+
+def check_free_space(directory: str, required: int, purpose: str) -> None:
+    """Refuse to start work whose temporary files cannot fit beside the output."""
+    free = shutil.disk_usage(directory).free
+    if free < required:
+        raise OutputError(
+            f"insufficient disk space in {directory}: {purpose} needs about "
+            f"{human_bytes(required)}, {human_bytes(free)} is free")
+
+
+def publish_new_file(source: str, destination: str) -> None:
+    """Move a finished file to a path that must not exist; never replace anything.
+
+    A hard link is the first choice because it appears complete and fails if the
+    name is taken. exFAT, FAT and some network or FUSE mounts have no hard links.
+    There the name is reserved with an exclusive create, then the finished file
+    is renamed over that empty reservation. Raises FileExistsError if taken.
+    """
+    try:
+        os.link(source, destination)
+        os.unlink(source)
+        return
+    except FileExistsError:
+        raise
+    except OSError:
+        pass
+    if os.name == "nt":  # rename refuses an existing destination on Windows
+        os.rename(source, destination)
+        return
+    fd = os.open(destination, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    try:
+        reserved = os.fstat(fd)
+    finally:
+        os.close(fd)
+
+    def still_reserved() -> bool:
+        current = os.lstat(destination)
+        return (current.st_dev, current.st_ino, current.st_size) == (reserved.st_dev, reserved.st_ino, 0)
+    try:
+        if not still_reserved():
+            raise FileExistsError(f"{destination} was replaced during publication")
+        os.replace(source, destination)
+    except OSError:
+        with contextlib.suppress(OSError):
+            if still_reserved():
+                os.unlink(destination)
+        raise
+
+
 def _publish_output(validation_path: str, out_path: str, *,
                     overwrite: bool,
                     expected_identity: Optional[Tuple[int, int]]) -> None:
     """Race-safe publication of the validated candidate.
 
     Without --overwrite (or when the destination did not exist at conversion
-    start) publication is a no-clobber hard link: if another process created
-    the destination meanwhile, the link fails and nothing is replaced.
+    start) publication never replaces a file: if another process created the
+    destination meanwhile, it fails and that file is kept.
     With --overwrite the destination identity captured before conversion must
     still match: a concurrent swap, deletion or symlink replacement aborts.
     """
     if not overwrite or expected_identity is None:
         try:
-            os.link(validation_path, out_path)
+            publish_new_file(validation_path, out_path)
         except FileExistsError:
             raise OutputError(
                 f"destination was created concurrently: {out_path}; refusing "
@@ -150,7 +255,6 @@ def _publish_output(validation_path: str, out_path: str, *,
         except OSError as exc:
             raise OutputError(
                 f"cannot publish without overwrite: {exc}") from None
-        os.unlink(validation_path)
         return
     try:
         st = os.lstat(out_path)

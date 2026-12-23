@@ -51,7 +51,11 @@ from native_quantizer.planning.metrics import TensorMetrics, _MetricAccumulator,
 from native_quantizer.planning.types import ConversionPlan
 from native_quantizer.runtime.capabilities import EnvironmentInfo
 from native_quantizer.utils import human_bytes, json_dumps
-from native_quantizer.validation.contracts import width_checkpoint_contract, width_extension_contract
+from native_quantizer.validation.contracts import (
+    representative_layers,
+    width_checkpoint_contract,
+    width_extension_contract,
+)
 from native_quantizer.validation.reference import (
     reference_decode_int8,
     reference_decode_w4a4,
@@ -485,16 +489,9 @@ class Validator:
         # ---- tensor round trips (all with --validate, representative otherwise) ----
         q_layers = self.plan.quantized_layers()
         if q_layers:
-            import random
-            rng = random.Random(getattr(args, "seed", 0) or 0)  # noqa: S311
-            if full_validation:
-                sample = list(q_layers)
-            else:
-                sample = sorted(q_layers, key=lambda d: self.info.by_name(d.name).nbytes,
-                                reverse=True)
-                sample = sample[:16] + (rng.sample(sample, min(8, len(sample)))
-                                        if len(sample) > 16 else [])
-                sample = list({id(d): d for d in sample}.values())
+            sample = (list(q_layers) if full_validation else
+                      representative_layers(q_layers, lambda d: self.info.by_name(d.name).nbytes,
+                                            getattr(args, "seed", 0)))
             worst: Dict[str, float] = {}
             bounds_used: Dict[str, float] = {}
             log().info("validation: reconstruction round trips over %d "

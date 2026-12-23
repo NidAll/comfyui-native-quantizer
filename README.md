@@ -131,7 +131,8 @@ tensor names and shapes, with separate policies for distinct model variants.
 `--architecture NAME` provides an explicit override. Include/exclude controls
 still obey shape, precision and consumer safeguards.
 
-Inputs can be safetensors files, indexed shards or model directories. Pickle
+Inputs can be safetensors files, indexed shards or model directories, including
+snapshots in the Hugging Face cache. Pickle
 input requires `--trust-pickle`. Hugging Face input requires the `hub` extra and
 explicit download options; `--offline` prevents model downloads.
 
@@ -152,8 +153,9 @@ The metadata-only extractor checks layouts without downloading model weights.
 
 `--max-memory` budgets temporary conversion work, excluding mmap pages, framework
 overhead and allocator caches. W3A8 to W6A8 and mixed conversions support matching
-resume journals. Other formats restart atomically. NVFP4/MXFP8 require a sufficient
-whole-layer budget. These limits describe conversion, not inference VRAM.
+resume journals, also after an interruption or running out of memory. Other formats
+restart atomically. NVFP4/MXFP8 require a sufficient whole-layer budget. `--dry-run`
+reports memory and disk needs. These limits describe conversion, not inference VRAM.
 
 ## Python API
 

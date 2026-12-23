@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 
-
-
 class QuantizerError(Exception):
     """Base class for all converter errors."""
 
@@ -55,6 +53,10 @@ class ValidationError(QuantizerError):
 
 class OutputError(QuantizerError):
     """Output path / serialization problem."""
+
+
+class ResourceLimitError(QuantizerError):
+    """The machine ran out of memory during the operation."""
 
 
 class SelfTestFailure(QuantizerError):
