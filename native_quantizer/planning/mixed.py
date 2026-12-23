@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import math
 import torch
+import zlib
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -17,11 +18,13 @@ from native_quantizer.codecs.bounded import (
     _codebook_sample_size,
     _gather_codebook_samples,
     _quant_work_bytes,
+    _quantize_rotated_w4a8_with_codebook,
     _quantize_row_chunk,
 )
 from native_quantizer.codecs.dispatch import dequantize_weight_by_format, quantize_weight_by_format
-from native_quantizer.codecs.rotation import build_hadamard, rotate_activation
+from native_quantizer.codecs.rotation import build_hadamard, rotate_activation, rotate_int8_convrot_weight
 from native_quantizer.codecs.w4a4 import _pick_w4a4_convrot_group
+from native_quantizer.codecs.w4a8 import layer_codebook
 from native_quantizer.dtypes import FLOAT_DTYPES, FP8_DTYPES
 from native_quantizer.errors import CompressionGateError, InputError, PolicyError, QualityGateError
 from native_quantizer.formats import quantized_format_bytes
@@ -50,6 +53,7 @@ from native_quantizer.planning.metrics import (
     compute_weight_metrics,
     runtime_output_rel_l2,
 )
+from native_quantizer.planning.screening import screen_candidate
 from native_quantizer.planning.types import DecisionKind, TensorDecision
 from native_quantizer.runtime.capabilities import (
     RuntimeCapabilities,
@@ -93,6 +97,8 @@ class CandidateResult:
     estimated_bytes: int = 0
     weight_rel_l2: Optional[float] = None
     act_rel_l2: Optional[float] = None
+    # set when the error is an estimate that put the candidate above the gate
+    sampled_rows: Optional[int] = None
     # reproducibility record for the W4A4 execution variant
     requested_linear_dtype: Optional[str] = None
     effective_activation_bits: Optional[int] = None
@@ -182,6 +188,7 @@ class MixedPlanner:
         self.encoded_cache = {}
         self.codebooks = {}
         self._cache_bytes = 0
+        self._row_energy = None
 
     # -- eligibility -------------------------------------------------------
     def eligible_formats(self, meta: TensorMeta, token_embedding: bool = False) -> List[str]:
@@ -274,6 +281,22 @@ class MixedPlanner:
         activations = self._activations(d.name)
         encoding_activations = self._encoding_activations(d.name)
         reduction = 'p95' if self.profile.name == 'adaptive' else 'mean'
+        als_iterations = 3 if self.codebook_mode == 'fit' else W4A8_ALS_ITERS
+
+        def encode(rows, codebook=None, rotated=None):
+            if fmt != FORMAT_W4A8:
+                return quantize_weight_by_format(
+                    rows, fmt, d.group_size, cgs, seed=self.seed, codebook_mode=self.codebook_mode,
+                    optimization=self.optimization, activations=encoding_activations)
+            packed, relative, channel, table = _quantize_rotated_w4a8_with_codebook(
+                rotate_int8_convrot_weight(rows, cgs) if rotated is None else rotated, d.group_size,
+                codebook, als_iterations=als_iterations, optimization=self.optimization,
+                activations=encoding_activations, convrot_groupsize=cgs)
+            return {'': packed, '_s_rel': relative, '_s_channel': channel, '_codebook': table}
+
+        def screen(codebook=None):
+            return self._screen(reader, d, fmt, lambda rows: dequantize_weight_by_format(
+                encode(rows, codebook), fmt, d.group_size, cgs, torch.float32))
         work_bytes = _quant_work_bytes(meta, fmt, self.optimization)
         if work_bytes + self._cache_bytes > self.max_mem:
             self.encoded_cache.clear()
@@ -283,10 +306,15 @@ class MixedPlanner:
             w = w.to(device=self.device, dtype=(self.compute_dtype
                      if self.compute_dtype is not None and w.dtype not in FP8_DTYPES else w.dtype))
             try:
-                q = quantize_weight_by_format(
-                    w, fmt, d.group_size, cgs, seed=self.seed,
-                    codebook_mode=self.codebook_mode, optimization=self.optimization,
-                    activations=encoding_activations)
+                codebook = rotated = None
+                if fmt == FORMAT_W4A8:
+                    rotated = rotate_int8_convrot_weight(w, cgs)
+                    codebook = layer_codebook(rotated, d.group_size, self.codebook_mode, self.seed)
+                rejected = screen(codebook)
+                if rejected is not None:
+                    return rejected
+                q = encode(w, codebook, rotated)
+                del rotated
                 dq = dequantize_weight_by_format(q, fmt, d.group_size, cgs,
                                                  torch.float32)
                 metrics = compute_weight_metrics(w, dq)
@@ -307,7 +335,10 @@ class MixedPlanner:
                             w, q, fmt,
                             d.group_size, cgs, activations,
                             w4a4_activation_bits=8, reduction=reduction)
-                self._cache_encoding(d.name, fmt, q, max(0, self.max_mem - work_bytes))
+                if fmt == FORMAT_W4A8:
+                    self._remember_codebook(d.name, codebook)
+                if (metrics.rel_l2 if metrics.act_rel_l2 is None else metrics.act_rel_l2) <= self.layer_gate:
+                    self._cache_encoding(d.name, fmt, q, max(0, self.max_mem - work_bytes))
             finally:
                 del w
             return metrics
@@ -350,14 +381,15 @@ class MixedPlanner:
                 compute_dtype=self.compute_dtype, seed=self.seed,
                 codebook_mode=self.codebook_mode)
             self._remember_codebook(d.name, codebook)
+            rejected = screen(codebook.to(self.device))
+            if rejected is not None:
+                return rejected
             for r0 in range(0, n, chunk_rows):
                 r1 = min(n, r0 + chunk_rows)
                 q = _quantize_row_chunk(reader, d.name, r0, r1, d.group_size,
                                         cgs, codebook, self.device,
                                         self.compute_dtype,
-                                        als_iterations=(
-                                            3 if self.codebook_mode == "fit"
-                                            else W4A8_ALS_ITERS), optimization=self.optimization,
+                                        als_iterations=als_iterations, optimization=self.optimization,
                                         activations=encoding_activations)
                 dq = dequantize_weight_by_format(q, FORMAT_W4A8, d.group_size,
                                                  cgs, torch.float32)
@@ -373,6 +405,9 @@ class MixedPlanner:
                     out_acc.update(y_q.cpu(), y_ref.cpu())
                 del q, dq
         else:
+            rejected = screen()
+            if rejected is not None:
+                return rejected
             for r0 in range(0, n, chunk_rows):
                 r1 = min(n, r0 + chunk_rows)
                 chunk = reader.read_tensor(d.name)[r0:r1]
@@ -412,11 +447,36 @@ class MixedPlanner:
             metrics.act_rel_l2 = max(oacc.finish(reduction) for oacc in out_accs.values())
         return metrics
 
+    def _screen(self, reader, d, fmt, reconstruct) -> Optional[TensorMetrics]:
+        """Skip the full encode of a candidate that is certainly above the layer gate.
+
+        Nothing in planning uses the exact error of such a candidate, apart from
+        the quality reference and activation errors; those stay fully measured."""
+        reference = {'w6a8': (FORMAT_W6A8, FORMAT_INT8), 'int8': (FORMAT_INT8,)}.get(self.quality_reference, ())
+        if self._activations(d.name) is not None or fmt in reference:
+            return None
+
+        def rows_as_encoded(rows):
+            dtype = self.compute_dtype if self.compute_dtype is not None and rows.dtype not in FP8_DTYPES else rows.dtype
+            return rows.to(device=self.device, dtype=dtype)
+        source = reader.read_tensor(d.name)
+        if self._row_energy is None or self._row_energy[0] != d.name:
+            step = max(1, min(self.max_mem // 16, 1 << 24) // max(int(source.shape[1]), 1))
+            energy = torch.cat([rows_as_encoded(source[r0:r0 + step]).float().square().sum(
+                dim=1, dtype=torch.float64).cpu() for r0 in range(0, int(source.shape[0]), step)])
+            self._row_energy = (d.name, energy)
+
+        def row_errors(rows):
+            original = rows_as_encoded(source.index_select(0, rows))
+            return (reconstruct(original).float() - original.float()).square().sum(
+                dim=1, dtype=torch.float64).cpu()
+        result = screen_candidate(self._row_energy[1], row_errors, self.layer_gate,
+                                  seed=self.seed ^ zlib.crc32(d.name.encode()))
+        if result is None:
+            return None
+        return TensorMetrics(d.name, result.relative_l2, float('nan'), float('nan'), sampled_rows=result.rows)
+
     def _cache_encoding(self, name, fmt, tensors, available):
-        if self.profile.name != 'adaptive':
-            return
-        if fmt == FORMAT_W4A8:
-            self._remember_codebook(name, tensors['_codebook'])
         size = sum(t.numel() * t.element_size() for t in tensors.values())
         codebook_bytes = sum(t.numel() * t.element_size() for t in self.codebooks.values())
         limit = min(self.max_mem // 8, available) - codebook_bytes
@@ -430,10 +490,9 @@ class MixedPlanner:
         self._cache_bytes += size
 
     def _remember_codebook(self, name, codebook):
-        if self.profile.name == 'adaptive':
-            if len(self.codebooks) >= max(1, self.max_mem // 4096):
-                self.codebooks.pop(next(iter(self.codebooks)))
-            self.codebooks[name] = codebook.detach().cpu().clone()
+        if len(self.codebooks) >= max(1, self.max_mem // 4096):
+            self.codebooks.pop(next(iter(self.codebooks)))
+        self.codebooks[name] = codebook.detach().cpu().clone()
 
     def selected_encodings(self):
         return {d.name: self.encoded_cache[(d.name, d.encoding_format)][0]
@@ -448,6 +507,7 @@ class MixedPlanner:
         self.encoded_cache.clear()
         self.codebooks.clear()
         self._cache_bytes = 0
+        self._row_energy = None
         self.exchanges = []
         self._exchange_error_before = self._exchange_error_after = None
         self.global_gate = self._configured_global_gate
@@ -500,6 +560,7 @@ class MixedPlanner:
                         raise
                     cand.weight_rel_l2 = metrics.rel_l2
                     cand.act_rel_l2 = metrics.act_rel_l2
+                    cand.sampled_rows = metrics.sampled_rows
                     cands[fmt] = cand
                 # record every eligible format even when the runtime cannot
                 # run it, so the report explains why it was skipped
@@ -1099,6 +1160,7 @@ class MixedPlanner:
                         "group_size": self.w6a8_group_size if fmt == FORMAT_W6A8 else 16,
                         "weight_rel_l2": cand.weight_rel_l2,
                         "act_rel_l2": cand.act_rel_l2,
+                        **({"error_estimated_from_rows": cand.sampled_rows} if cand.sampled_rows else {}),
                         "requested_linear_dtype": cand.requested_linear_dtype,
                         "effective_activation_bits": cand.effective_activation_bits,
                         "effective_runtime_path": cand.effective_runtime_path,

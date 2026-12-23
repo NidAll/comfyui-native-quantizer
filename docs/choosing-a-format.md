@@ -72,8 +72,9 @@ bound for keeping that model fully on the GPU, then measure your own workflow.
 
 For the conversion itself:
 
-- **Disk:** `int8`, `int4`, `fp8`, `nvfp4` and `mxfp8` conversions check for free
-  space of three times the input file and stop if it is missing.
+- **Disk:** `int8`, `int4`, `fp8`, `nvfp4` and `mxfp8` need about the size of the
+  output, `w3a8` to `w6a8` and `mixed` twice that. `--dry-run` prints the amount, and
+  a conversion stops at the start if it is missing.
 - **Working memory:** `--max-memory 512M` is a good start on a small GPU. It limits
   temporary work, not total process memory. `nvfp4` and `mxfp8` need enough for
   their largest layer.

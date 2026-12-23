@@ -82,9 +82,20 @@ include the optimizer revision and selected activation contents.
 INT8, W4A4, FP8, NVFP4, MXFP8 and precision casts use atomic restart. Native
 formats accept recorded calibration for MSE optimization; controls belonging to
 the planned engine remain explicitly rejected. Swizzled block formats require a
-whole-layer budget; other applicable paths stream rows.
+whole-layer budget; other applicable paths stream rows. Memory, disk and output-folder
+limits are checked during planning, before any layer is encoded.
 
-Independent validation runs before output publication. Its integrity,
+An interrupted or failed planned conversion saves its journal, so every finished
+layer survives. `--allow-budget-change` is the only way to resume under another
+memory budget; the output records it.
+
+The native engine writes each tensor once, behind room reserved for the header, and
+rolls a rejected layer back. The planned engine writes its resumable blocks, then
+one candidate whose header is updated in place. Files are published with a hard
+link, or on drives without them by reserving the name and renaming over it.
+
+Independent validation runs before output publication. Both engines decode the
+candidate from disk with separate reference decoders. Its integrity,
 reconstruction and consumer checks have distinct evidence boundaries described
 in [validation](release-validation.md) and [support](support.md).
 

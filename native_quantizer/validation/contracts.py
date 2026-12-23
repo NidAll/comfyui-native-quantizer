@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import random
 import torch
 
 from native_quantizer.codecs.widths import validate_width_codebook, validate_width_shape
@@ -9,6 +10,14 @@ from native_quantizer.dtypes import TORCH_TO_SAFE
 from native_quantizer.errors import PolicyError
 from native_quantizer.formats import WIDTH_FORMATS
 from native_quantizer.identity import FORMAT_MIXED, format_revision
+
+
+def representative_layers(layers, size_of, seed):
+    """Layers decoded when full validation was not requested: 16 largest plus 8 seeded picks."""
+    ordered = sorted(layers, key=size_of, reverse=True)
+    picks = (random.Random(seed or 0).sample(ordered, min(8, len(ordered)))  # noqa: S311
+             if len(ordered) > 16 else [])
+    return list({id(layer): layer for layer in ordered[:16] + picks}.values())
 
 
 def width_checkpoint_contract(st, layer, conf, source_shape=None):

@@ -67,7 +67,10 @@ resume cannot be enabled through this file. Python API requests remain explicit.
 `device=auto` uses an available accelerator or CPU. Explicit CUDA/ROCm requests
 fail when unavailable. `--device cpu` overrides a saved accelerator preference.
 The memory budget estimates temporary conversion work, excluding mmap pages,
-framework overhead and allocator caches.
+framework overhead and allocator caches. If a conversion still runs out of memory,
+it stops with a smaller budget to try. W3A8 to W6A8 and mixed runs keep their
+finished layers: repeat the command with `--resume --allow-budget-change` and the
+smaller `--max-memory`. Row-chunk size can change rounding, so the flag is explicit.
 
 `offline=true` prevents model downloads; a deliberate `--no-offline` overrides
 it. Repository metadata browsing remains available. Development checks and
@@ -85,6 +88,9 @@ comfyquant --no-config --verify-output output.safetensors --json
 ```
 
 Help, version, catalogs, completion and architecture audits start without
-PyTorch. Exit codes are 0 for success, 1 for operation failure, 2 for usage errors
-and 130 for keyboard cancellation. Conversion progress uses stderr; JSONL events
+PyTorch. Exit codes are 0 for success, 1 for operation failure (including out of
+memory), 2 for usage errors, 130 for keyboard cancellation, 143 for SIGTERM and 129
+for SIGHUP. Interrupted runs clean up, and resumable ones save their journal first.
+A process killed with SIGKILL cannot; the next run names any `.comfy-quant-*` folder
+it left behind. Conversion progress uses stderr; JSONL events
 are available with `--events-jsonl PATH`.

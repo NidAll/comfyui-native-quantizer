@@ -33,6 +33,7 @@ class TensorMetrics:
     act_rel_l2: Optional[float] = None      # activation-aware (when calibration exists)
     kept: bool = False
     reason: str = ""
+    sampled_rows: Optional[int] = None      # rel_l2 is an estimate from this many rows
 
 
 def compute_weight_metrics(original: torch.Tensor, dequant: torch.Tensor) -> TensorMetrics:

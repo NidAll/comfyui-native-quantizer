@@ -37,10 +37,13 @@ class ConversionState:
     temp_device: Optional[int] = None
     temp_inode: Optional[int] = None
     done: bool = False
+    max_memory: Optional[int] = None  # budget in plan_hash; absent in older journals
 
 
 def _plan_hash(info: CheckpointInfo, plan: ConversionPlan, args: Any,
-               source_hashes: Dict[str, str]) -> str:
+               source_hashes: Dict[str, str], max_memory: Optional[int] = None) -> str:
+    """Resume identity. ``max_memory`` replaces the requested budget when a journal
+    written under another one is checked."""
     h = hashlib.sha256()
     options = {
         "converter_version": get_converter_version(),
@@ -59,7 +62,7 @@ def _plan_hash(info: CheckpointInfo, plan: ConversionPlan, args: Any,
         "min_numel": getattr(args, "min_numel_override", None),
         "seed": getattr(args, "seed", 0),
         "device": getattr(args, "device", "auto"),
-        "max_memory": getattr(args, "max_memory", None),
+        "max_memory": max_memory if max_memory is not None else getattr(args, "max_memory", None),
         "include": getattr(args, "include", []),
         "exclude": getattr(args, "exclude", []),
         "keep_precision": getattr(args, "keep_precision", []),

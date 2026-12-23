@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import numpy as np
 import torch
+from functools import lru_cache
 from typing import Any, Optional, Sequence, Tuple
 
 from native_quantizer.codecs.packing import unpack_w4
@@ -153,26 +155,64 @@ def choose_w4a8_codebook(normalized: torch.Tensor, mode: str = "auto",
     return fit_codebook(decision_rows, levels=16, iterations=25, seed=seed)
 
 
+def layer_codebook(rotated: torch.Tensor, group_size: int, mode: str, seed: int) -> torch.Tensor:
+    """The codebook that encoding this whole rotated weight would choose."""
+    n, k = rotated.shape
+    grouped = rotated.float().view(n, k // group_size, group_size)
+    scale = grouped.abs().amax(dim=-1, keepdim=True).clamp(min=1e-8)
+    if not bool(torch.isfinite(scale).all()):
+        raise PolicyError("cannot quantize a weight containing NaN or Inf")
+    return choose_w4a8_codebook(grouped / scale, mode=mode, seed=seed)
+
+
+def _nearest_boundaries(levels: Tuple[float, ...]) -> Tuple[float, ...]:
+    """Largest FP32 value that still rounds down between each pair of adjacent levels.
+
+    "Nearest" means what FP32 subtraction says: the upper level wins only if its
+    rounded distance is strictly smaller. That comparison flips exactly once as a
+    value grows, so one number per pair settles it. Plain midpoints would not do.
+    Near zero, millions of FP32 values around a midpoint are rounded ties.
+    """
+    low, high = (np.asarray(part, dtype=np.float32) for part in (levels[:-1], levels[1:]))
+
+    # Bisect over the integer order of FP32 values, which matches numeric order.
+    def to_order(values):
+        bits = values.view(np.int32).astype(np.int64)
+        return np.where(bits < 0, -(bits & 0x7FFFFFFF), bits)
+
+    def from_order(order):
+        bits = np.where(order < 0, -order | 0x80000000, order)
+        return bits.astype(np.uint32).view(np.float32)
+    below, above = to_order(low), to_order(high)
+    while (above - below > 1).any():
+        middle = (below + above) // 2
+        values = from_order(middle)
+        rounds_up = np.abs(values - high) < np.abs(values - low)
+        above = np.where(rounds_up, middle, above)
+        below = np.where(rounds_up, below, middle)
+    # Equal levels: the search has nothing to split, and values above them pass both.
+    return tuple(np.where(low == high, low, from_order(below)).tolist())
+
+
+_cached_boundaries = lru_cache(maxsize=64)(_nearest_boundaries)
+
+
 def assign_codes(normalized: torch.Tensor, codebook: torch.Tensor) -> torch.Tensor:
     """Nearest codebook index via binary search (ties choose the lower code).
 
-    Lloyd-Max codebooks are monotonic, so only the two values neighboring the
-    insertion point can be closest.  This is bit-equivalent to the old
-    sixteen-pass scan and substantially reduces allocations and comparisons.
+    Decision boundaries are computed once per codebook, so each value needs one
+    search and no distance arithmetic. Codes are identical to comparing the FP32
+    distances to both neighbors, ties and duplicate levels included.
     """
     if codebook.ndim != 1 or codebook.numel() < 2:
         raise PolicyError("W4A8 codebook must be a 1D tensor with at least 2 levels")
-    if not bool((codebook[1:] >= codebook[:-1]).all()):
+    if normalized.dtype != torch.float32 or codebook.dtype != torch.float32:
+        raise PolicyError("W4A8 code assignment works on FP32 values and levels")
+    levels = tuple(codebook.tolist())
+    if not all(upper >= lower for lower, upper in zip(levels, levels[1:])):
         raise PolicyError("W4A8 codebook levels must be monotonic")
-    last = codebook.numel() - 1
-    values = normalized.contiguous()
-    # int32 positions and in-place clamps halve index traffic; values are unchanged.
-    pos = torch.searchsorted(codebook, values, out_int32=True)
-    hi = pos.clamp(max=last)
-    lo = pos.sub_(1).clamp_(min=0)
-    distance_lo = (values - codebook[lo]).abs_()
-    distance_hi = (values - codebook[hi]).abs_()
-    return torch.where(distance_hi < distance_lo, hi, lo)
+    boundaries = torch.tensor(_cached_boundaries(levels), dtype=torch.float32, device=normalized.device)
+    return torch.bucketize(normalized.contiguous(), boundaries, out_int32=True)
 
 
 def assign_grid(weight: torch.Tensor, levels: torch.Tensor, s_channel: torch.Tensor) -> torch.Tensor:

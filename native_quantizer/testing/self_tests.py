@@ -1992,7 +1992,7 @@ def _test_resume() -> str:
         drift.run()
         raise AssertionError("resume accepted changed max-memory")
     except OutputError as exc:
-        assert "parameters" in str(exc)
+        assert "--allow-budget-change" in str(exc)
     finally:
         drift.close()
 

@@ -12,6 +12,8 @@ import tempfile
 import torch
 from pathlib import Path
 
+from native_quantizer.files import publish_new_file
+
 
 class CalibrationCapture:
     def __init__(self, modules, *, rows=64, rows_per_call=4,
@@ -146,6 +148,7 @@ class CalibrationCapture:
                 stream.flush()
                 os.fsync(stream.fileno())
             # Publish without replacing an existing calibration artifact.
-            os.link(temporary, path)
+            publish_new_file(temporary, path)
         finally:
-            os.unlink(temporary)
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(temporary)

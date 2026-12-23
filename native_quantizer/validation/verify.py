@@ -10,15 +10,14 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from native_quantizer.architectures.detection import DetectionResult
 from native_quantizer.checkpoint_io.types import CheckpointInfo
-from native_quantizer.codecs.int8 import dequantize_int8_tensorwise_weight
 from native_quantizer.codecs.rotation import _is_power_of_four
 from native_quantizer.codecs.w4a4 import dequantize_w4a4_weight
 from native_quantizer.codecs.w4a8 import dequantize_w4a8_weight, validate_w4_shape
 from native_quantizer.codecs.widths import pack_codes, unpack_codes, validate_width_shape
 from native_quantizer.dtypes import tensor_nbytes, torch_dtype_from_safe
-from native_quantizer.errors import PolicyError, ValidationError, UsageError
+from native_quantizer.errors import InputError, PolicyError, ValidationError, UsageError
 from native_quantizer.optimization import read_optimization_metadata
-from native_quantizer.files import sha256_file, sha256_safetensors_payload
+from native_quantizer.files import sha256_file, sha256_file_and_payload
 from native_quantizer.formats import PLANNED_FORMATS, WIDTH_FORMATS, format_scale_suffixes
 from native_quantizer.identity import (
     DEFAULT_W4A4_LINEAR_DTYPE,
@@ -208,11 +207,10 @@ def verify_output(output_path: str) -> Dict[str, Any]:
     output against the original checkpoint), this operation needs no source
     model. It reopens the output, validates the tensor inventory, checks every
     quantized layer's metadata against the per-format tensor contracts
-    (shapes, dtypes, group constraints), checks the native payload hash or
-    W4A8/mixed packing roundtrip, and reports the file sha256. Intended for quick post-download or
+    (shapes, dtypes, group constraints), compares the tensor data with its
+    recorded hash, runs a packing roundtrip, and reports the file sha256. Intended for quick post-download or
     post-publish checks on machines that do not have the original model.
     """
-    import math as _math
     checks: List[Dict[str, Any]] = []
     n_failed = 0
 
@@ -279,21 +277,43 @@ def verify_output(output_path: str) -> Dict[str, Any]:
     else:
         check("quant-metadata", False, f"{METADATA_KEY_QUANT} missing layers object")
 
-    for fmt, spec in WIDTH_FORMATS.items():
-        confs = [conf for conf in layers.values() if isinstance(conf, dict) and conf.get("format") == fmt]
+    # Every planned format records this digest. Checking it here, once, keeps
+    # W4A8 and mixed outputs under the same integrity rule as the other widths.
+    width_confs = {
+        fmt: [conf for conf in layers.values() if isinstance(conf, dict) and conf.get("format") == fmt]
+        for fmt in WIDTH_FORMATS}
+    has_width = any(width_confs.values())
+    try:
+        out_sha, payload_sha = sha256_file_and_payload(output_path)
+    except (OSError, InputError) as exc:
+        out_sha, payload_sha = "", None
+        check("tensor-payload-hash", False, str(exc))
+    if payload_sha is not None:
+        if METADATA_KEY_EXT not in meta and not has_width:
+            check("tensor-payload-hash-unrecorded", True,
+                  f"no {METADATA_KEY_EXT} record: the file was not written by this converter, "
+                  "so its payload cannot be compared with a recorded hash")
+        else:
+            try:
+                expected_hash = json.loads(meta[METADATA_KEY_EXT])["output"]["tensor_data_sha256"]
+                check("tensor-payload-hash", expected_hash == payload_sha,
+                      "output payload matches its recorded hash" if expected_hash == payload_sha
+                      else "tensor data differs from its recorded hash")
+            except (KeyError, TypeError, ValueError) as exc:
+                check("tensor-payload-hash", False,
+                      f"recorded hash is missing or unreadable: {type(exc).__name__}: {exc}")
+    for fmt, confs in width_confs.items():
         if not confs:
             continue
+        spec = WIDTH_FORMATS[fmt]
         try:
             extension = json.loads(meta[METADATA_KEY_EXT])
-            expected_hash = extension["output"]["tensor_data_sha256"]
-            check("tensor-payload-hash", expected_hash == sha256_safetensors_payload(output_path),
-                  f"{spec.label} output payload integrity")
             groups = {conf.get("group_size") for conf in confs}
             schema_ok = width_extension_contract(fmt, extension, groups)
             check(f"{spec.cli}-extension-contract", schema_ok,
                   f"{spec.word}-bit format, revision, packing and group provenance")
         except (KeyError, TypeError, ValueError) as exc:
-            check("tensor-payload-hash", False, str(exc))
+            check(f"{spec.cli}-extension-contract", False, str(exc))
     by_name = {n: st.get_slice(n) for n in out_names}
     fmt_counts: Dict[str, int] = {}
     n_quant = 0
@@ -463,7 +483,6 @@ def verify_output(output_path: str) -> Dict[str, Any]:
         except (TypeError, json.JSONDecodeError) as e:
             check("extension-metadata", True, f"unparsable {METADATA_KEY_EXT}: {e}")
 
-    out_sha = sha256_file(output_path)
     ok = n_failed == 0
     return {
         "ok": ok,

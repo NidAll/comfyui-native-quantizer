@@ -20,18 +20,24 @@ skipping native execution. These commands do not start services or fetch models.
 
 | Area | Checks |
 | --- | --- |
-| Source/core | 57 embedded self-tests and 213 CPU tests covering APIs, CLI, policies, codecs, MSE, metadata and failure paths |
+| Source/core | 57 embedded self-tests and 277 CPU tests covering APIs, CLI, policies, codecs, MSE, metadata and failure paths; 24 of the CPU tests need a ComfyUI or PromptStyler checkout and are skipped without it |
 | Consumer integration | Native ComfyUI metadata/load/save, complete tiny Iris forward and protected precision |
 | Integer CUDA | W6A8 shape/group/batch cases, W5A8 and W3A8 shape/batch cases, aligned Iris projections, native MSE forwards and graph replay with floating-weight dequantization blocked |
 | Bounded CUDA conversion | W3A8 to W6A8 and mixed streaming with recorded-activation objectives and a small work budget |
 | Block formats | FP32 NVFP4/MXFP8 CPU/CUDA encoding agreement and native CPU consumer loading |
-| Recovery | Source/option/calibration identity, partial writes, corruption and rejected resume journal preservation |
+| Recovery | Source/option/calibration identity, partial writes, corruption, rejected resume journal preservation, interruption, termination signals, simulated out-of-memory errors and explicit budget changes |
+| Resource limits | Memory and disk checks during planning, simulated drives without hard links, payload write counts |
+| Mixed screening | Same plans and payloads as full evaluation on eight 1,536-row fixture layers, including outlier rows |
 | Distributions | Source archive/extracted-source wheel contents, license/resources/privacy, lazy imports and installed conversion/verification outside the checkout |
 
 The 2.3.0rc4 source is validated locally in Python 3.12 with PyTorch 2.11.0,
 comfy-kitchen 0.2.44 and ComfyUI 0.48 (CPU, consumer and CUDA checks). The configured CI matrix covers Python 3.12 and 3.13; its
 status must be checked for each pushed commit. Local results do not establish a
 fresh Python 3.13 or hosted-CI result for an unpushed change.
+
+The unreleased changes in the [changelog](../CHANGELOG.md) were checked on CPU only, with
+Python 3.13 and PyTorch 2.11.0. The CUDA and ComfyUI consumer checks still have to be
+run for them.
 
 ## Numerical and runtime benchmarks
 
