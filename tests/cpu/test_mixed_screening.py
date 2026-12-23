@@ -41,7 +41,9 @@ def fixture_layers():
     }
 
 
-class PlanTests(unittest.TestCase):
+class PlanCase(unittest.TestCase):
+    """Shared with the CUDA suite; holds no tests itself."""
+
     def setUp(self):
         torch.set_num_threads(2)
         self.temp = tempfile.TemporaryDirectory()
@@ -83,6 +85,8 @@ class PlanTests(unittest.TestCase):
                 else:
                     self.assertEqual(candidate, exact)
 
+
+class PlanTests(PlanCase):
     def test_chunked_evaluation_matches_too(self):
         with patch.object(mixed, '_quant_work_bytes', return_value=1 << 40):
             self.assert_same_plan('chunked', profile='conservative', max_memory='32M')

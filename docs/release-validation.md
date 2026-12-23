@@ -27,7 +27,7 @@ skipping native execution. These commands do not start services or fetch models.
 | Block formats | FP32 NVFP4/MXFP8 CPU/CUDA encoding agreement and native CPU consumer loading |
 | Recovery | Source/option/calibration identity, partial writes, corruption, rejected resume journal preservation, interruption, termination signals, simulated out-of-memory errors and explicit budget changes |
 | Resource limits | Memory and disk checks during planning, simulated drives without hard links, payload write counts |
-| Mixed screening | Same plans and payloads as full evaluation on eight 1,536-row fixture layers, including outlier rows |
+| Mixed screening | Same plans and payloads as full evaluation on eight 1,536-row fixture layers, including outlier rows, on CPU and in chunks on CUDA |
 | Distributions | Source archive/extracted-source wheel contents, license/resources/privacy, lazy imports and installed conversion/verification outside the checkout |
 
 The 2.3.0rc4 source is validated locally in Python 3.12 with PyTorch 2.11.0,
@@ -35,9 +35,12 @@ comfy-kitchen 0.2.44 and ComfyUI 0.48 (CPU, consumer and CUDA checks). The confi
 status must be checked for each pushed commit. Local results do not establish a
 fresh Python 3.13 or hosted-CI result for an unpushed change.
 
-The unreleased changes in the [changelog](../CHANGELOG.md) were checked on CPU only, with
-Python 3.13 and PyTorch 2.11.0. The CUDA and ComfyUI consumer checks still have to be
-run for them.
+The unreleased changes in the [changelog](../CHANGELOG.md) passed the same checks with
+comfy-kitchen 0.2.45 and ComfyUI 0.49. A real BF16 Qwen3 0.6B text encoder was also
+converted on CUDA in every format and in the balanced, conservative, size-first and
+throughput mixed profiles: every tensor is byte-identical to 2.3.0rc4. W6A8 runs of it
+stopped with SIGINT, SIGTERM, SIGHUP and SIGKILL resumed to the same bytes. This shows
+unchanged output, not model quality or inference speed.
 
 ## Numerical and runtime benchmarks
 

@@ -310,7 +310,9 @@ class MixedPlanner:
                 if fmt == FORMAT_W4A8:
                     rotated = rotate_int8_convrot_weight(w, cgs)
                     codebook = layer_codebook(rotated, d.group_size, self.codebook_mode, self.seed)
-                rejected = screen(codebook)
+                # A layer that fits the budget is one short pass on a GPU, less than the
+                # screen costs. Layers encoded in chunks below are screened everywhere.
+                rejected = screen(codebook) if self.device.type == 'cpu' else None
                 if rejected is not None:
                     return rejected
                 q = encode(w, codebook, rotated)

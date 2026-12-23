@@ -29,6 +29,8 @@ Performance, with byte-identical tensors on the tested fixtures:
 
 - Mixed planning rejects candidates that are clearly above the layer gate from 256 sampled
   rows. Accepted candidates are always measured in full. Estimates are marked in reports.
+  On a GPU this applies only to layers too large to encode in one pass within
+  `--max-memory`; for smaller ones sampling costs more than it saves.
   Accepted encodings are kept for the final write, within an eighth of the memory budget,
   for every profile; only `adaptive` did this before.
 - W4A8 code assignment uses precomputed decision boundaries.

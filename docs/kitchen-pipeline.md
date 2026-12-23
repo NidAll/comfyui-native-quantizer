@@ -15,6 +15,8 @@ Without recorded activations, a candidate in a layer of 1,024 or more rows is fi
 tried on 256 rows drawn by energy. It is dropped if its error is above the layer gate
 with a one-in-a-billion chance of a mistake; the report then shows an estimate (`~`).
 Every other candidate is measured on the full layer, so sampling cannot weaken a gate.
+On a GPU only layers too large to encode in one pass within `--max-memory` are tried
+this way; smaller ones encode faster than they can be sampled.
 
 The planner satisfies quality and compression constraints, then uses available
 storage headroom to improve estimated execution cost without increasing error.
