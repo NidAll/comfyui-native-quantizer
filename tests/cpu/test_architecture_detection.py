@@ -218,6 +218,17 @@ def headers():
         'jev.head.blocks.0.qkv.weight': (768, 256),
         'jev.code_wide.weight': (1024, 256),
     }
+    # From the official Comfy-Org/SDForcer header; img2shape_512 has two more projection inputs.
+    cases['sdforcer'] = {'shape2txt.input_layer.weight': (1536, 98)}
+    for sub, projection in (('img2shape', 2048), ('img2shape_512', 2050),
+                            ('shape2txt', 2048), ('structure_model', 1024)):
+        cases['sdforcer'].update({
+            f'{sub}.t_embedder.mlp.0.weight': (1536, 256),
+            f'{sub}.blocks.0.self_attn.to_qkv.weight': (4608, 1536),
+            f'{sub}.blocks.0.cross_attn.cross_attn_block.to_kv.weight': (3072, 1024),
+            f'{sub}.blocks.0.cross_attn.proj_linear.weight': (1536, projection)})
+        if sub != 'structure_model':
+            cases['sdforcer'][f'{sub}.ml_adapter.weight'] = (1024, 3088)
     cases['unlimited_svg'] = {
         'model.sam_model.patch_embed.proj.weight': (64, 3, 16, 16),
         'model.vision_model.embeddings.class_embedding': (128,),

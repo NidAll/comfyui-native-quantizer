@@ -1416,6 +1416,35 @@ _register(FamilyPolicy(
 ))
 
 
+# SDForcer: ComfyUI builds it with the Trellis2 class (ml_adapter, wider 512 shape
+# projection and texture input). The selection follows the official Comfy-Org SDForcer
+# INT8 ConvRot file, which unlike this converter's trellis2 policy also quantizes the
+# per-block image projection.
+_register(FamilyPolicy(
+    family="sdforcer",
+    comfyui_classes=("SDForcer",),
+    detect_primary=(),
+    quantize=(
+        r"^(img2shape|img2shape_512|shape2txt|structure_model)\.blocks\.\d+\."
+        r"(self_attn\.(to_qkv|to_out)|cross_attn\.cross_attn_block\.(to_q|to_kv|to_out)|mlp\.mlp\.(0|2))\.weight$",
+        r"^(img2shape|shape2txt|structure_model)\.blocks\.\d+\.cross_attn\.proj_linear\.weight$",
+    ),
+    keep=(
+        r"^(img2shape|img2shape_512|shape2txt|structure_model)\."
+        r"(t_embedder|input_layer|out_layer|adaLN_modulation|ml_adapter)(\.|$)",
+        # 2050 inputs (visibility channels) do not fit a ConvRot group; official BF16.
+        r"^img2shape_512\.blocks\.\d+\.cross_attn\.proj_linear(\.|$)",
+        r"^(conditioner|vae)(\.|$)",
+    ),
+    exclude=UNIVERSAL_EXCLUDE,
+    runtime_status="experimental",
+    notes="SDForcer image-to-3D flow models (ComfyUI Trellis2 with ml_adapter). Block attention, MLP "
+          "and image-projection linears are quantized, as in the official INT8 file; the 2050-wide "
+          "projections of img2shape_512, ml_adapter, input and output layers, timestep embedders, "
+          "modulation and norms stay at source precision.",
+))
+
+
 _register(FamilyPolicy(
     family="sensenova_u15", comfyui_classes=("SenseNovaU15",),
     detect_primary=("fm_modules.vision_model_mot_gen.embeddings.patch_embedding.weight",),
