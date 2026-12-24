@@ -203,7 +203,7 @@ implementation lives in `native_quantizer/`; dependencies are declared in
   [Kandinsky-ImageSR-2.0](docs/models/kandinsky-imagesr2.md), [PAN 2](docs/models/pan2.md), [FastPAN2](docs/models/fastpan2.md),
   [SAM 3](docs/models/sam3.md), [Depth Anything 3](docs/models/depth-anything3.md),
   [Ideogram 4 and 4.6](docs/models/ideogram4.md), [ACE Music V1 Flash](docs/models/ace-music-flash.md),
-  [Direct3D-V3](docs/models/direct3d-v3.md), [SenseNova U1](docs/models/sensenova-u1.md)
+  [Direct3D-V3](docs/models/direct3d-v3.md), [SDForcer](docs/models/sdforcer.md), [SenseNova U1](docs/models/sensenova-u1.md)
 - Node-pack families: [Jeveration](docs/models/jeveration.md), [LLaDA-Image](docs/models/llada-image.md),
   [Unlimited-SVG](docs/models/unlimited-svg.md), [Audio8](docs/models/audio8.md);
   detection only: [Zonos3](docs/models/zonos3.md), [Qwen3-TTS](docs/models/qwen3-tts.md)

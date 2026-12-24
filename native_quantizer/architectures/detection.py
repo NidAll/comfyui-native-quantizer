@@ -522,6 +522,43 @@ def detect_architecture(info: CheckpointInfo, override: Optional[str] = None,
                     f"ComfyUI expects ({dim}, {dim}). Refusing to guess.")
             classifier_info = {"dim": dim, "adaln_curves": has("adaln_t_table")}
 
+    # SDForcer is ComfyUI's Trellis2 class plus an ml_adapter on the sparse flow models.
+    # ComfyUI switches on that adapter alone and then assumes every width below, so a
+    # file with the adapter that would not load must not fall back to plain Trellis2.
+    if any_of(*(f"{s}.ml_adapter.weight" for s in ("img2shape", "img2shape_512", "shape2txt"))):
+        # ComfyUI loads the shape models and the structure model together, the texture model
+        # with them or alone.
+        roots = {k.split(".", 1)[0] for k in stripped}
+        shape_models = ("img2shape", "img2shape_512", "structure_model")
+        submodels = [*(shape_models if roots.intersection(shape_models) else ()),
+                     *(("shape2txt",) if "shape2txt" in roots else ())]
+        first = f"{submodels[0]}.blocks.0."
+        width = (model_shape(first + "self_attn.to_qkv.weight") or (0, 0))[-1]
+        cond = (model_shape(first + "cross_attn.cross_attn_block.to_kv.weight") or (0, 0))[-1]
+        shape_proj = (model_shape(first + "cross_attn.proj_linear.weight") or (0, 0))[-1]
+        expected = {}
+        for sub in submodels:
+            expected[f"{sub}.t_embedder.mlp.0.weight"] = (width, 256)
+            expected[f"{sub}.blocks.0.self_attn.to_qkv.weight"] = (3 * width, width)
+            expected[f"{sub}.blocks.0.cross_attn.cross_attn_block.to_kv.weight"] = (2 * width, cond)
+            if sub == "structure_model":
+                expected[f"{sub}.blocks.0.cross_attn.proj_linear.weight"] = (width, cond)
+                continue
+            # The 512 shape model appends two visibility channels to the projection input.
+            expected[f"{sub}.blocks.0.cross_attn.proj_linear.weight"] = (
+                width, shape_proj + (2 if sub == "img2shape_512" else 0))
+            expected[f"{sub}.ml_adapter.weight"] = (cond, 3088)
+        if "shape2txt" in submodels:
+            # Two 32-channel latents and the 34-channel texture guide.
+            expected["shape2txt.input_layer.weight"] = (width, 98)
+        wrong = sorted(name for name, shape in expected.items() if min(shape) <= 0 or model_shape(name) != shape)
+        if wrong:
+            raise UnknownArchitectureError(
+                "checkpoint has SDForcer's ml_adapter, but these tensors are missing or do not have the "
+                f"shapes ComfyUI builds for it: {', '.join(wrong)}. Refusing to treat it as plain Trellis2.")
+        candidates.append(("sdforcer", list(expected), []))
+        classifier_info = {"hidden_size": width, "submodels": submodels}
+
     # Jeveration (ComfyUI-Jeveration single-file builds): Qwen3.5 trunk under
     # lm.model, JeverationHeads under jev, plus codec and CLIP-text towers.
     jev_signature = ("lm.model.embed_tokens.weight", "lm.model.layers.0.input_layernorm.weight",
@@ -888,7 +925,7 @@ def detect_architecture(info: CheckpointInfo, override: Optional[str] = None,
         # try generic signature matching against the registry for anything missed
         for fam in REGISTRY_ORDER:
             if fam in {'ace_music_flash', 'direct3d_v3', 'ideogram4', 'flux3', 'iris', 'kandinsky6', 'kandinsky6_sr', 'kandinsky_imagesr2', 'minicpm_v47', 'lfm3_vl_2b', 'fibo2', 'moss_image',
-                       'pan2', 'fastpan2', 'jeveration', 'unlimited_svg', 'llada_image', 'audio8', 'zonos3', 'qwen3_tts'}:
+                       'pan2', 'fastpan2', 'sdforcer', 'jeveration', 'unlimited_svg', 'llada_image', 'audio8', 'zonos3', 'qwen3_tts'}:
                 # These families require complete, shape-checked signatures.
                 continue
             if fam == 'text_encoder_qwen35' and any_of(*flash_signature[:2]):

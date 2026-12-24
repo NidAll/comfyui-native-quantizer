@@ -60,6 +60,7 @@ fails. The output records the reference identity, recipe digest and layer settin
 | `ace_music_flash` | Qwen3.5-hybrid DiT plus, with `--components all`, the bundled LM and two text encoders. The official artifact selects 600 linears. See [ACE Music V1 Flash](ace-music-flash.md). |
 | `direct3d_v3` (V3 and 1.1) | Block attention, MLP and skip linears plus the decoder's token-level attention and compact projections; INT8 output adds block modulation. Official artifacts select 207 linears (264 for 1.1). See [Direct3D-V3](direct3d-v3.md). |
 | `fastpan2` | PAN 2 with the square VSA gate in every joint block. Joint attention including `to_gate_compress` and both feed-forwards; the context refiner stays floating. The official artifact selects 572 linears. See [FastPAN2](fastpan2.md). |
+| `sdforcer` | ComfyUI Trellis2 with `ml_adapter`. Block attention, MLP and image projections, except the 2050-wide projections of `img2shape_512`. The official artifact selects 930 linears. See [SDForcer](sdforcer.md). |
 | `trellis2` / Pixal3D | Selects nested `mlp.mlp` and `cross_attn.cross_attn_block` native linears. Generic policies preserve projection heads; an exact reference can reproduce their official selection. |
 
 The diffusion registry of the reviewed ComfyUI (`35415aed`) contains 114 classes.

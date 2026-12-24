@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Add the `sdforcer` family for SDForcer (ComfyUI `Trellis2` with `ml_adapter`). INT8
+  ConvRot selects the same 930 linears as the official Comfy-Org file, including the
+  block image projections; the 2050-wide ones of `img2shape_512` stay at source
+  precision. SDForcer files were previously taken for plain Trellis2, which left 90 of
+  those linears floating. A file with the adapter and other missing or mismatched
+  tensors is refused. `trellis2` selection is unchanged.
+
 ## 2.3.0
 
 First stable 2.3 release. It includes everything from the release candidates below. Tensor
